@@ -3,60 +3,136 @@
 HVRLocator is a workflow to identify spanning hypervariable region(s) from amplicon sequencing variants or SRA public runs (SRR). It aligns query sequences to a reference E. coli full-length 16S rRNA gene and identifies the spanning region through alignment. 
 DOI: https://doi.org/10.1093/gigascience/giag040 
 
-## Using Singularity to run HVRLocator (Recommended)
+## Installation
 
+HVRLocator is distributed as a BioContainers image and as a Bioconda package, and can
+also be installed from source. The examples in the
+[Usage of HVRLocator](#usage-of-hvrlocator) section call `hvrlocator` directly; when
+using the container image, prefix the subcommand with the container runtime, for
+example:
 
-1. Download the singularity image (*hvrlocator.sif*) to your local folder from the following location:
-Go to <https://cloud.sylabs.io/library/jsaraiva/repo/hvrlocator>
-
-**OR**
-
-Paste the following command in your terminal:
+```bash
+singularity exec hvrlocator.sif hvrlocator fastq -1 reads.fastq.gz -o /path/to/output/folder
 ```
-singularity pull --arch amd64 library://jsaraiva/repo/hvrlocator:hvr
+
+### Using the container image (recommended)
+
+The image is built by [BioContainers](https://biocontainers.pro/) from the Bioconda
+package and is published as
+[`quay.io/biocontainers/hvrlocator`](https://quay.io/repository/biocontainers/hvrlocator?tab=tags),
+tagged with the version and build string (`<version>--<build>`, e.g.
+`0.1--pyhdfd78af_0`). The examples below use that tag; check the tags page for the
+version you want. The images are `linux/amd64`.
+
+**Singularity / Apptainer** — pull the image once, then run it like a local executable:
+
+```bash
+singularity pull hvrlocator.sif docker://quay.io/biocontainers/hvrlocator:0.1--pyhdfd78af_0
+singularity exec hvrlocator.sif hvrlocator --help
 ```
 
-## Usage
+**Docker / Podman** — mount the directory that holds your inputs so that the container
+can read them and write the output folder into it:
 
-HVRLocator can process SRA accession numbers, single-end or paired-end FASTQ files and FASTA files containing ASV sequences. For specific help on each function type one of the following:
+```bash
+docker pull quay.io/biocontainers/hvrlocator:0.1--pyhdfd78af_0
+docker run --rm \
+    -v "$PWD":/data -w /data \
+    quay.io/biocontainers/hvrlocator:0.1--pyhdfd78af_0 \
+    hvrlocator fastq -1 reads.fastq.gz -o /data/output
+```
 
-singularity exec hvrlocator.sif hvrlocator sra --help
-singularity exec hvrlocator.sif hvrlocator fastq --help
-singularity exec hvrlocator.sif hvrlocator fasta --help
+On an Apple silicon or other non-x86_64 host add `--platform linux/amd64` to `docker
+run`.
+
+***Note***: The BioContainers bot builds the image shortly after each Bioconda
+release, so the tag for a brand-new version may not exist yet. In that case use the
+[conda](#using-conda-bioconda) or [source](#from-source-development) installation.
+
+### Using conda (bioconda)
+
+HVRLocator is available from [Bioconda](https://anaconda.org/bioconda/hvrlocator). One
+command installs the tool together with all its dependencies (`sra-tools`, `fastp`,
+`vsearch`, `mafft`, `biopython`, `numpy`, `joblib` and the pinned `scikit-learn=1.1.3`
+that the Random Forest model was trained with):
+
+```bash
+conda create -n hvrlocator -y -c conda-forge -c bioconda hvrlocator
+conda activate hvrlocator
+hvrlocator --help
+```
+
+***Note***: Replace **hvrlocator** in `-n hvrlocator` with the environment name of your
+choosing.
+
+To add HVRLocator to an existing environment:
+
+```bash
+conda install -y -c conda-forge -c bioconda hvrlocator
+```
+
+The Bioconda package follows the released versions and can therefore lag behind this
+repository (for example the `fastq` mode is currently only available from the git
+version); install from source to get the latest features.
+
+### From source (development)
+
+1. Create an environment with the external tools:
+
+```bash
+conda create -n hvrlocator-dev -y -c conda-forge -c bioconda \
+    python=3.9 sra-tools fastp vsearch mafft scikit-learn=1.1.3 joblib
+```
+
+2. Activate the environment, clone the repository and install the package in editable
+mode:
+
+```bash
+conda activate hvrlocator-dev
+cd <PATH to FOLDER WHERE YOU WANT THE GITHUB REPO TO BE LOCATED>
+git clone https://github.com/fbcorrea/hvrlocator
+cd hvrlocator
+pip install -e ".[test]"
+```
+
+Run the test suite with `pytest` (see [Testing](#testing)).
+
+## Usage of HVRLocator
+
+HVRLocator processes SRA accession numbers, single-end or paired-end FASTQ files and
+FASTA files containing ASV sequences. For the options of each mode:
+
+```bash
+hvrlocator sra --help
+hvrlocator fastq --help
+hvrlocator fasta --help
+hvrlocator table --help
+```
+
+All examples below call `hvrlocator` directly. With the container image, put the
+command in front of the subcommand, e.g.
+`singularity exec hvrlocator.sif hvrlocator sra …` or
+`docker run --rm -v "$PWD":/data -w /data quay.io/biocontainers/hvrlocator:<tag> hvrlocator sra …`
+(see [Installation](#installation)).
+
+Every mode writes a tab-separated table to `<output folder>` (see [Output](#output));
+`-o/--output-dir` is the only required argument besides the input.
 
 ### Processing SRA Accession Numbers
 
 To process an SRA run:
 
 ```bash
-singularity exec hvrlocator.sif hvrlocator sra -r SRR1585194 -o /path/to/output/folder
-```
-
-You can specify the location of the E. coli reference file if it's not in the default location:
-
-```bash
-singularity exec hvrlocator.sif hvrlocator sra -r SRR1585194 --ecoli /path/to/ecoli.fa -o /path/to/output/folder
-```
-
-To use the Random Forest model to also predict the presence of a primer please use the following (also applicable to the processing of a list of runs):
-
-```bash
-singularity exec hvrlocator.sif hvrlocator sra -r SRR1585194 --ecoli /path/to/ecoli.fa -o /path/to/output/folder -m /path/to/rf_model.pkl
+hvrlocator sra -r SRR1585194 -o /path/to/output/folder
 ```
 
 To process a list of SRA runs:
 
 ```bash
-singularity exec hvrlocator.sif hvrlocator sra -l /path/to/list.txt -o /path/to/output/folder
-```
-You can specify the location of the E. coli reference file if it's not in the default location:
-
-```bash
-singularity exec hvrlocator.sif hvrlocator sra -l /path/to/list.txt --ecoli /path/to/ecoli.fa -o /path/to/output/folder
+hvrlocator sra -l /path/to/SRA_list.txt -o /path/to/output/folder
 ```
 
 **Note**: The list of SRA runs should be 1 per line.
-
 
 ### Processing FASTQ Files
 
@@ -65,16 +141,10 @@ file (single-end) or as a pair of files (paired-end):
 
 ```bash
 # single-end
-singularity exec hvrlocator.sif hvrlocator fastq -1 /path/to/reads.fastq.gz -o /path/to/output/folder
+hvrlocator fastq -1 /path/to/reads.fastq.gz -o /path/to/output/folder
 
 # paired-end
-singularity exec hvrlocator.sif hvrlocator fastq -1 /path/to/reads_1.fastq.gz -2 /path/to/reads_2.fastq.gz -o /path/to/output/folder
-```
-
-To also predict primer presence, add the model:
-
-```bash
-singularity exec hvrlocator.sif hvrlocator fastq -1 reads_1.fastq -2 reads_2.fastq -o /path/to/output/folder -m /path/to/rf_model.pkl
+hvrlocator fastq -1 /path/to/reads_1.fastq.gz -2 /path/to/reads_2.fastq.gz -o /path/to/output/folder
 ```
 
 The sample ID used in the output table is derived from the name of the first FASTQ
@@ -85,90 +155,46 @@ The FASTQ mode performs exactly the same steps as the SRA mode once the reads ar
 downloaded: fastp quality filtering, merging of paired reads (vsearch), MAFFT
 alignment against the E. coli reference and HV-region assignment.
 
-
 ### Processing ASV FASTA Files
 
 To process a FASTA file containing ASV sequences:
 
 ```bash
-hvrlocator fasta -f path/to/your/asv_sequences.fasta --ecoli /path/to/ecoli.fa -o /path/to/output/folder
+hvrlocator fasta -f /path/to/your/asv_sequences.fasta -o /path/to/output/folder
 ```
 
-### To modify the coverage threshold (default = 0.6) add the "*-t*" flag at the end pf the command (e.g. -t 0.7)" 
+### Recalculating regions for a new coverage threshold
 
-## Local Installation (Alternative)
-
-To install HVRLocator locally, follow these steps:
-
-1. Create a new conda environment:
+To recompute the HV regions of an existing output table without running the alignment
+again:
 
 ```bash
-mamba create -n <ENV_NAME> -y -c bioconda -c conda-forge python=3.9 sra-tools fastp biopython numpy scipy vsearch
-```
-***Note***: Replace the **ENV_NAME** with a name of your choosing.
-
-2. Activate the environment, clone the repository, and install the package:
-
-```bash
-source activate <ENV_NAME> && \
-cd <PATH to FOLDER WHERE YOU WANT THE GITHUB REPO TO BE LOCATED> && \
-git clone https://github.com/fbcorrea/hvrlocator && \
-cd hvrlocator && \
-pip install -e .
-mamba install -c bioconda -c conda-forge mafft scikit-learn==1.1.3 joblib
+hvrlocator table -i /path/to/hvrlocator_output.txt -o /path/to/output/folder
 ```
 
+### Reference sequence and Random Forest model
 
-## Usage
-
-HVRLocator can process SRA accession numbers, single-end or paired-end FASTQ files and FASTA files containing ASV sequences.
-
-### Processing SRA Accession Numbers
-
-To process an SRA run:
+The E. coli reference (`ecoli.fa`) shipped with HVRLocator is used by default; point
+`--ecoli` to a different full-length 16S rRNA reference to override it:
 
 ```bash
-hvrlocator sra -r SRR1585194 -o /path/to/output_folder
+hvrlocator sra -r SRR1585194 -o /path/to/output/folder --ecoli /path/to/ecoli.fa
 ```
 
-You can specify the location of the E. coli reference file if it's not in the default location:
+Primer presence is only predicted when a Random Forest model is passed with
+`-m/--model` (the model shipped as `rf_model.pkl` is not used unless requested):
 
 ```bash
-hvrlocator sra -r SRR1585194 --ecoli /path/to/ecoli.fa -o /path/to/output_folder
+hvrlocator sra -r SRR1585194 -o /path/to/output/folder -m /path/to/rf_model.pkl
 ```
 
-To use the Random Forest model to also predict the presence of a primer please use the following:
+### Adjusting the coverage threshold
+
+All modes accept the `-t/--threshold` flag to change the coverage threshold
+(default = 0.6), e.g. `-t 0.7`:
 
 ```bash
-hvrlocator sra -r SRR1585194 --ecoli /path/to/ecoli.fa -o /path/to/output_folder -m /path/to/rf_model.pkl
-```
-
-To process a list of SRA runs (don't forget to add the **-m /path/to/rf_model.pkl** if you wish to also predict primer presence):
-
-```bash
-hvrlocator sra -l /path/to/SRA_list.txt -o /path/to/output_folder
-```
-
-### Processing FASTQ Files
-
-To process a single FASTQ file (single-end):
-
-```bash
-hvrlocator fastq -1 /path/to/reads.fastq.gz -o /path/to/output_folder
-```
-
-To process a pair of FASTQ files (paired-end):
-
-```bash
-hvrlocator fastq -1 /path/to/reads_1.fastq.gz -2 /path/to/reads_2.fastq.gz -o /path/to/output_folder
-```
-
-### Processing ASV FASTA Files
-
-To process a FASTA file containing ASV sequences:
-
-```bash
-hvrlocator fasta -f path/to/your/asv_sequences.fasta
+hvrlocator fastq -1 /path/to/reads.fastq.gz -o /path/to/output/folder -t 0.7
 ```
 
 ## Output
@@ -195,6 +221,7 @@ A detailed description of the Random Forest model generation is available [here]
   - `process_sra()`: downloads an SRA run with fastq-dump and delegates to `process_fastq()`.
 - `tests/`: pytest suite for the `fastq`, `fasta` and `table` modes.
 - `.github/workflows/tests.yml`: CI that installs the tools with conda and runs the suite.
+- `setup.py`: used for installing the package.
 
 ## Testing
 
@@ -210,7 +237,6 @@ pytest
 Tests that need `fastp`, `vsearch` and `mafft` are skipped automatically when those
 tools are not on `PATH`, so the unit tests still run on a bare environment. CI runs
 the full suite on Python 3.9 and 3.10 with the tools installed from bioconda.
-- `setup.py`: Used for installing the package.
 
 ## Possible Errors and Troubleshooting
 **1. FastQ Files Not Found** <br/>
