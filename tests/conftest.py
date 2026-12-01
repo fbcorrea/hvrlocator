@@ -25,8 +25,9 @@ if str(REPO_ROOT) not in sys.path:
 
 import hvrlocator  # noqa: E402
 
-ECOLI_FA = REPO_ROOT / "ecoli.fa"
-RF_MODEL = REPO_ROOT / "rf_model.pkl"
+REFERENCE_FA = REPO_ROOT / "ecoli.fa"
+REGIONS_TSV = REPO_ROOT / "ecoli.tsv"
+RF_MODEL = REPO_ROOT / "ecoli_rf_model.pkl"
 QUERY_FA = REPO_ROOT / "query.fa"
 
 REQUIRED_TOOLS = ("fastp", "vsearch", "mafft")
@@ -61,15 +62,15 @@ requires_tools = pytest.mark.skipif(
 
 
 @pytest.fixture(scope="session")
-def ecoli_fa():
+def reference_fa():
     """Path to the bundled reference, as passed to the pipeline functions."""
-    return str(ECOLI_FA)
+    return str(REFERENCE_FA)
 
 
 @pytest.fixture(scope="session")
 def ecoli_seq():
     """The reference 16S sequence reads are generated from."""
-    return str(next(SeqIO.parse(str(ECOLI_FA), "fasta")).seq).upper()
+    return str(next(SeqIO.parse(str(REFERENCE_FA), "fasta")).seq).upper()
 
 
 def make_reads(ecoli_seq, n=N_READS, seed=42, reverse=False):
@@ -144,13 +145,13 @@ def aligned_fasta(tmp_path_factory, ecoli_seq):
 def model_loadable():
     """Skip model-dependent tests when the pickled model is unreadable.
 
-    ``rf_model.pkl`` was pickled with scikit-learn 1.1.3; newer releases may
+    ``ecoli_rf_model.pkl`` was pickled with scikit-learn 1.1.3; newer releases may
     refuse to unpickle it, in which case hvrlocator falls back to ``NA``.
     """
     try:
         joblib.load(str(RF_MODEL))
     except Exception as exc:  # pragma: no cover - depends on installed sklearn
-        pytest.skip(f"rf_model.pkl cannot be loaded by this scikit-learn: {exc}")
+        pytest.skip(f"ecoli_rf_model.pkl cannot be loaded by this scikit-learn: {exc}")
 
 
 @pytest.fixture(scope="session")

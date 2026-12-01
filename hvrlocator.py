@@ -11,18 +11,120 @@ import csv
 import time
 #from Bio.SeqIO.QualityIO import FastqGeneralIterator
 
-# Define hypervariable regions globally
-regions = [
-    (1, 0, 96),
-    (2, 97, 299),
-    (3, 300, 479),
-    (4, 480, 811),
-    (5, 812, 885),
-    (6, 886, 1065),
-    (7, 1066, 1180),
-    (8, 1181, 1372),
-    (9, 1373, 1600)
-]
+# Names of the data files distributed with HVRLocator and the columns the
+# region table needs
+REGION_TABLE = 'ecoli.tsv'
+REFERENCE_FILE = 'ecoli.fa'
+MODEL_FILE = 'ecoli_rf_model.pkl'
+REGION_COLUMNS = ('region', 'start', 'end')
+
+
+def data_file_path(name):
+    """Locate a data file shipped with HVRLocator.
+
+    Looks next to this module first (source checkout, `pip install -e`), then in
+    the shared data directory of the active environment, which is where conda
+    installs it. Returns None when the file cannot be found.
+    """
+    candidates = [
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), name),
+        os.path.join(sys.prefix, 'share', 'hvrlocator', name),
+    ]
+    for candidate in candidates:
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def load_regions(path):
+    """Read a region table and return a list of (name, start, end) tuples.
+
+    The file is tab separated with a header line naming the columns `region`,
+    `start` and `end`; blank lines and lines starting with '#' are ignored.
+    Positions are 0-based and inclusive in the coordinate system of the
+    reference, i.e. one alignment column per reference position as produced by
+    `mafft --keeplength --addfragments`. Raises ValueError on invalid content.
+    """
+    rows = []
+    index = None
+    with open(path) as handle:
+        for lineno, line in enumerate(handle, 1):
+            line = line.rstrip()
+            if not line.strip() or line.lstrip().startswith('#'):
+                continue
+            fields = [f.strip() for f in line.split('\t')]
+            if index is None:
+                header = [f.lower() for f in fields]
+                missing = [c for c in REGION_COLUMNS if c not in header]
+                if missing:
+                    raise ValueError(
+                        f"{path}: header is missing the column(s) {', '.join(missing)}; "
+                        f"expected the tab separated columns {' '.join(REGION_COLUMNS)}"
+                    )
+                index = {c: header.index(c) for c in REGION_COLUMNS}
+                continue
+            try:
+                name = fields[index['region']]
+                start = int(fields[index['start']])
+                end = int(fields[index['end']])
+            except (IndexError, ValueError):
+                raise ValueError(
+                    f"{path}:{lineno}: expected a region name, an integer start and an integer end"
+                )
+            if not name:
+                raise ValueError(f"{path}:{lineno}: empty region name")
+            if start < 0 or end < start:
+                raise ValueError(f"{path}:{lineno}: invalid interval {start}-{end}")
+            rows.append((name, start, end))
+    if not rows:
+        raise ValueError(f"{path}: no regions defined")
+    names = [n for n, _, _ in rows]
+    duplicates = sorted({n for n in names if names.count(n) > 1})
+    if duplicates:
+        raise ValueError(f"{path}: duplicate region name(s): {', '.join(duplicates)}")
+    return rows
+
+
+# Random Forest model shipped with HVRLocator, used for primer prediction when
+# neither --model nor --no-model was given.
+DEFAULT_MODEL_PATH = data_file_path(MODEL_FILE)
+
+
+def resolve_model_path(model=None, no_model=False, use_default=True):
+    """Decide which Random Forest model to use for primer prediction.
+
+    Returns the path of the model to use, or None when primer presence should
+    not be predicted: --no-model was given, no model was given and the mode
+    cannot use one (`use_default=False`, i.e. fasta input), or the shipped model
+    cannot be loaded. The shipped model is tested once here so that a missing or
+    incompatible scikit-learn is reported once instead of hidden per sample.
+    """
+    if no_model:
+        print("Primer prediction disabled (--no-model).")
+        return None
+    if model:
+        return model
+    if not use_default:
+        return None
+    if not DEFAULT_MODEL_PATH:
+        print(f"Warning: primer prediction disabled, the model shipped with HVRLocator ({MODEL_FILE}) was not found.")
+        return None
+    try:
+        joblib.load(DEFAULT_MODEL_PATH)
+    except Exception as e:
+        print(f"Warning: primer prediction disabled, {MODEL_FILE} cannot be loaded: {e}")
+        print('         Install a compatible scikit-learn (pip install "hvrlocator[model]") or pass --no-model to silence this warning.')
+        return None
+    return DEFAULT_MODEL_PATH
+
+
+# Region table shipped with HVRLocator, used whenever no --regions was given.
+# The eagerly loaded `regions` list is kept for backwards compatibility.
+DEFAULT_REGIONS_PATH = data_file_path(REGION_TABLE)
+try:
+    regions = load_regions(DEFAULT_REGIONS_PATH) if DEFAULT_REGIONS_PATH else []
+except ValueError:
+    regions = []
 
 FEATURE_COLUMNS = [
     '1_5_count','1_5_mean','1_5_median','1_5_std','1_5_min','1_5_max','1_5_25th','1_5_75th',
@@ -136,11 +238,11 @@ def predict_primer_presence(fastq_path, model_path):
         return 'NA', 'NA'
 
 
-def process_fastq(fastq1, fastq2, sample_id, output_dir, ecoli_fa, threshold, model_path=None, include_header=True, report_dir=None, threads=16, min_reads=MIN_READS):
+def process_fastq(fastq1, fastq2, sample_id, output_dir, reference_fa, threshold, model_path=None, include_header=True, report_dir=None, threads=16, min_reads=MIN_READS, region_table=None):
     """Process a single-end (fastq2=None) or paired-end FASTQ sample.
 
     Reads are quality-filtered with fastp, merged (paired-end) or converted to
-    FASTA (single-end), aligned to the E. coli reference with MAFFT and finally
+    FASTA (single-end), aligned to the reference with MAFFT and finally
     summarised by process_fasta. Intermediate files are kept in
     <output_dir>/<sample_id>/. Returns (success, output_line_or_error).
     """
@@ -207,16 +309,16 @@ def process_fastq(fastq1, fastq2, sample_id, output_dir, ecoli_fa, threshold, mo
 
     cmd = (
         f"mafft --thread {threads} --6merpair --nuc --keeplength "
-        f"--addfragments {seq_input} {ecoli_fa} > {aligned}"
+        f"--addfragments {seq_input} {reference_fa} > {aligned}"
     )
     if not run_command(cmd):
         return False, f"Error in alignment for {sample_id}"
 
-    output_line = process_fasta(aligned, threshold, sample_id, include_header, primer_flag=primer_flag, primer_score=primer_score)
+    output_line = process_fasta(aligned, threshold, sample_id, include_header, primer_flag=primer_flag, primer_score=primer_score, region_table=region_table)
     return True, output_line
 
 
-def process_sra(input_id, output_dir, ecoli_fa, threshold, model_path=None, include_header=True, report_dir=None, threads=16, max_reads=1000, min_reads=MIN_READS):
+def process_sra(input_id, output_dir, reference_fa, threshold, model_path=None, include_header=True, report_dir=None, threads=16, max_reads=1000, min_reads=MIN_READS, region_table=None):
     """Download an SRA run and hand the FASTQ files to process_fastq."""
     print(f"Processing SRA data for ID: {input_id}")
     working_directory = os.path.join(output_dir, input_id)
@@ -232,13 +334,13 @@ def process_sra(input_id, output_dir, ecoli_fa, threshold, model_path=None, incl
     single = os.path.join(working_directory, f"{input_id}.fastq")
 
     if os.path.exists(fastq1) and os.path.exists(fastq2):
-        return process_fastq(fastq1, fastq2, input_id, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads)
+        return process_fastq(fastq1, fastq2, input_id, output_dir, reference_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads, region_table=region_table)
     if os.path.exists(fastq1):
-        return process_fastq(fastq1, None, input_id, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads)
+        return process_fastq(fastq1, None, input_id, output_dir, reference_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads, region_table=region_table)
     if os.path.exists(fastq2):
-        return process_fastq(fastq2, None, input_id, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads)
+        return process_fastq(fastq2, None, input_id, output_dir, reference_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads, region_table=region_table)
     if os.path.exists(single):
-        return process_fastq(single, None, input_id, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads)
+        return process_fastq(single, None, input_id, output_dir, reference_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads, region_table=region_table)
 
     files = sorted(f for f in os.listdir(working_directory) if f.endswith(('.fastq', '.fq', '.fastq.gz', '.fq.gz')))
     if not files:
@@ -246,9 +348,12 @@ def process_sra(input_id, output_dir, ecoli_fa, threshold, model_path=None, incl
     paths = [os.path.join(working_directory, f) for f in files]
     if len(paths) > 1:
         print(f"Warning: no '{input_id}_1.fastq'/'{input_id}_2.fastq' pair found; pairing the first two FASTQ files: {files[0]}, {files[1]}")
-    return process_fastq(paths[0], paths[1] if len(paths) > 1 else None, input_id, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads)
+    return process_fastq(paths[0], paths[1] if len(paths) > 1 else None, input_id, output_dir, reference_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads, region_table=region_table)
 
-def process_fasta(input_fasta, threshold, sample_id, include_header=True, primer_flag='NA', primer_score='NA', model_path=None):
+def process_fasta(input_fasta, threshold, sample_id, include_header=True, primer_flag='NA', primer_score='NA', model_path=None, region_table=None):
+    region_table = regions if region_table is None else region_table
+    if not region_table:
+        return "Error\tNo region table available\n"
     seqs = list(SeqIO.parse(input_fasta, 'fasta'))
     if len(seqs) < 2:
         return "Error\tInsufficient sequences\n"
@@ -279,35 +384,36 @@ def process_fasta(input_fasta, threshold, sample_id, include_header=True, primer
     min_s = min(starts)
     max_e = max(ends)
 
+    region_names = [name for name, _, _ in region_table]
     covs = {}
-    for num, r0, r1 in regions:
+    for name, r0, r1 in region_table:
         length = r1 - r0 + 1
         overlap = max(0, min(med_e, r1) - max(med_s, r0) + 1)
-        covs[num] = overlap / length
+        covs[name] = overlap / length
 
-    covered = [n for n,c in covs.items() if c >= threshold]
+    covered = [n for n in region_names if covs[n] >= threshold]
     if covered:
-        hv_s = f"V{min(covered)}"; hv_e = f"V{max(covered)}"
+        hv_s, hv_e = covered[0], covered[-1]
     else:
-        m = max(covs, key=covs.get)
-        hv_s = hv_e = f"V{m}"
+        best = max(region_names, key=lambda n: covs[n])
+        hv_s = hv_e = best
 
-    below = [n for n,c in covs.items() if 0 < c < threshold]
+    below = [n for n in region_names if 0 < covs[n] < threshold]
     if below:
         if len(below) == 1:
-            warn = f"V{below[0]} below threshold of {threshold}"
+            warn = f"{below[0]} below threshold of {threshold}"
         elif len(below) == 2:
-            warn = f"V{below[0]} and V{below[1]} below threshold of {threshold}"
+            warn = f"{below[0]} and {below[1]} below threshold of {threshold}"
         else:
-            lst = ", ".join(f"V{n}" for n in below[:-1])
-            warn = f"{lst}, and V{below[-1]} below threshold of {threshold}"
+            lst = ", ".join(below[:-1])
+            warn = f"{lst}, and {below[-1]} below threshold of {threshold}"
     else:
         warn = ""
 
-    ps_num = next((n for n,r0,r1 in regions if r0 <= med_s <= r1), None)
-    pe_num = next((n for n,r0,r1 in regions if r0 <= med_e <= r1), None)
-    ps = f"V{ps_num}" if ps_num else ""; pe = f"V{pe_num}" if pe_num else ""
-    cov_ps = covs.get(ps_num, 0.0); cov_pe = covs.get(pe_num, 0.0)
+    ps = next((n for n,r0,r1 in region_table if r0 <= med_s <= r1), None)
+    pe = next((n for n,r0,r1 in region_table if r0 <= med_e <= r1), None)
+    ps = ps or ""; pe = pe or ""
+    cov_ps = covs.get(ps, 0.0); cov_pe = covs.get(pe, 0.0)
 
     headers = [
        "Sample_ID", "Primer_Presence", "Score_Primer_Presence",
@@ -318,13 +424,13 @@ def process_fasta(input_fasta, threshold, sample_id, include_header=True, primer
         "Coverage_based_HV_region_start", "Coverage_based_HV_region_end",
         "Coverage_HV_region_start", "Coverage_HV_region_end",
         "Warnings"
-    ] + [f"Cov_V{n}" for n in range(1, 10)]
+    ] + [f"Cov_{n}" for n in region_names]
     values = [
         sample_id, primer_flag, primer_score,
         min_s, max_e, avg_s, avg_e, med_s, med_e,
         ps, pe, hv_s, hv_e,
         f"{cov_ps:.2f}", f"{cov_pe:.2f}", warn
-    ] + [f"{covs[n]:.2f}" for n in range(1, 10)]
+    ] + [f"{covs[n]:.2f}" for n in region_names]
 
     if include_header:
         return "\t".join(headers) + "\n" + "\t".join(map(str, values)) + "\n"
@@ -349,7 +455,8 @@ def process_table(input_tsv, output_dir, threshold, combined_output_file):
 
     print(f"Recalculation complete. Saved: {combined_output_file}")
 
-def process_id_list(id_list_file, output_dir, ecoli_fa, threshold, model_path=None, report_dir=None, threads=16, max_reads=1000, min_reads=MIN_READS):
+def process_id_list(id_list_file, output_dir, reference_fa, threshold, model_path=None, report_dir=None, threads=16, max_reads=1000, min_reads=MIN_READS, region_table=None):
+    region_table = regions if region_table is None else region_table
     if not os.path.exists(id_list_file):
         raise FileNotFoundError(f"ID list file not found: {id_list_file}")
 
@@ -368,7 +475,7 @@ def process_id_list(id_list_file, output_dir, ecoli_fa, threshold, model_path=No
         "Coverage_based_HV_region_start", "Coverage_based_HV_region_end",
         "Coverage_HV_region_start", "Coverage_HV_region_end",
         "Warnings"
-    ] + [f"Cov_V{n}" for n in range(1, 10)]
+    ] + [f"Cov_{n}" for n in [name for name, _, _ in region_table]]
     with open(combined, 'w') as co, open(errors, 'w') as er:
         co.write("\t".join(header) + "\n")
         er.write("Sample_ID\tError\n")
@@ -376,14 +483,14 @@ def process_id_list(id_list_file, output_dir, ecoli_fa, threshold, model_path=No
     print(f"Processing {len(runs)} SRA IDs...")
     for i, rid in enumerate(runs, 1):
         print(f"[{i}/{len(runs)}] Processing {rid}")
-        ok, res = process_sra(rid, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=False, report_dir=report_dir, threads=threads, max_reads=max_reads, min_reads=min_reads)
+        ok, res = process_sra(rid, output_dir, reference_fa, threshold, model_path=model_path, include_header=False, report_dir=report_dir, threads=threads, max_reads=max_reads, min_reads=min_reads, region_table=region_table)
         if ok:
             with open(combined, 'a') as co:
                 co.write(res)
         else:
             retries.append((rid, res))
     for rid, res in retries:
-        ok, res2 = process_sra(rid, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=False, report_dir=report_dir, threads=threads, max_reads=max_reads, min_reads=min_reads)
+        ok, res2 = process_sra(rid, output_dir, reference_fa, threshold, model_path=model_path, include_header=False, report_dir=report_dir, threads=threads, max_reads=max_reads, min_reads=min_reads, region_table=region_table)
         if ok:
             with open(combined, 'a') as co:
                 co.write(res2)
@@ -393,6 +500,30 @@ def process_id_list(id_list_file, output_dir, ecoli_fa, threshold, model_path=No
     print(f"All combined: {combined}")
     print(f"Errors: {errors}")
 
+def add_reference_options(p):
+    """Add --reference, --regions and the primer model options to a parser.
+
+    They are added together so that they show up next to each other in the help
+    output. -e and --ecoli are kept as hidden aliases of --reference.
+    """
+    p.add_argument(
+        '--reference', dest='reference', metavar='FASTA', default=None,
+        help=f'Full-length 16S rRNA reference to align against (default: the {REFERENCE_FILE} shipped with HVRLocator)',
+    )
+    p.add_argument('-e', '--ecoli', dest='reference', help=argparse.SUPPRESS)
+    p.add_argument(
+        '--regions', metavar='TSV', default=None,
+        help=f'Table with the name and position of each HV region (default: the {REGION_TABLE} shipped with HVRLocator)',
+    )
+    model = p.add_mutually_exclusive_group()
+    model.add_argument(
+        '-m', '--model', metavar='PKL',
+        help=f'Random Forest model for primer prediction (default: the {MODEL_FILE} shipped with HVRLocator)',
+    )
+    model.add_argument('--no-model', action='store_true', help='Do not predict primer presence (Primer_Presence is set to NA)')
+    return model
+
+
 def main():
     parser = argparse.ArgumentParser(description="HVRLocator: locate hypervariable regions")
     sub = parser.add_subparsers(dest='command', required=True)
@@ -400,10 +531,9 @@ def main():
     sra_p = sub.add_parser('sra')
     sra_p.add_argument('-r', '--run-id')
     sra_p.add_argument('-l', '--list-file')
-    sra_p.add_argument('-e', '--ecoli', default=None)
+    add_reference_options(sra_p)
     sra_p.add_argument('-o', '--output-dir', required=True)
     sra_p.add_argument('-t', '--threshold', type=float, default=0.6)
-    sra_p.add_argument('-m', '--model', help='Path to trained RF model (.pkl)')
     sra_p.add_argument('--report-dir')
     sra_p.add_argument('--threads', type=int, default=16, help='Number of threads for MAFFT alignment (default: 16)')
     sra_p.add_argument('--max-reads', type=int, default=1000, help='Maximum number of reads to download from SRA (default: 1000)')
@@ -413,21 +543,18 @@ def main():
     fastq_p.add_argument('-1', '--fastq1', required=True, dest='fastq1', help='Forward (or single-end) FASTQ file (plain or gzipped)')
     fastq_p.add_argument('-2', '--fastq2', dest='fastq2', default=None, help='Reverse FASTQ file (omit for single-end data)')
     fastq_p.add_argument('-s', '--sample-id', dest='sample_id', default=None, help='Sample ID used for output naming (default: derived from --fastq1)')
-    fastq_p.add_argument('-e', '--ecoli', default=None)
+    add_reference_options(fastq_p)
     fastq_p.add_argument('-o', '--output-dir', required=True)
     fastq_p.add_argument('-t', '--threshold', type=float, default=0.6)
-    fastq_p.add_argument('-m', '--model', help='Path to trained RF model (.pkl)')
     fastq_p.add_argument('--report-dir')
     fastq_p.add_argument('--threads', type=int, default=16, help='Number of threads for MAFFT alignment (default: 16)')
     fastq_p.add_argument('--min-reads', type=int, default=MIN_READS, help=f'Minimum number of reads required (default: {MIN_READS})')
 
     fasta_p = sub.add_parser('fasta')
     fasta_p.add_argument('-f', '--fasta-file', required=True)
-    fasta_p.add_argument('-e', '--ecoli', default=None)
+    add_reference_options(fasta_p)
     fasta_p.add_argument('-o', '--output-dir', required=True)
     fasta_p.add_argument('-t', '--threshold', type=float, default=0.6)
-    fasta_p.add_argument('-m', '--model', help='Path to trained RF model (.pkl)')
-
 
     table_p = sub.add_parser('table')
     table_p.add_argument('-i', '--input-tsv', required=True)
@@ -440,11 +567,19 @@ def main():
     if hasattr(args, 'threshold') and (args.threshold < 0 or args.threshold > 1):
         parser.error(f"Threshold must be between 0 and 1, got {args.threshold}")
 
-    if hasattr(args, 'model') and args.model and not os.path.exists(args.model):
+    if getattr(args, 'model', None) and not os.path.exists(args.model):
         parser.error(f"Model file not found: {args.model}")
 
-    if hasattr(args, 'model') and args.model and not args.model.endswith('.pkl'):
+    if getattr(args, 'model', None) and not args.model.endswith('.pkl'):
         print(f"Warning: Model file should be a .pkl file, got: {args.model}")
+
+    model_path = None
+    if args.command in ['sra', 'fastq', 'fasta']:
+        model_path = resolve_model_path(
+            model=args.model,
+            no_model=args.no_model,
+            use_default=args.command in ['sra', 'fastq'],
+        )
 
     if hasattr(args, 'max_reads') and args.max_reads <= 0:
         parser.error(f"Max reads must be positive, got {args.max_reads}")
@@ -462,17 +597,25 @@ def main():
         parser.error(f"Number of threads must be positive, got {args.threads}")
 
     if args.command in ['sra', 'fasta', 'fastq']:
-        ecoli_fa = args.ecoli or os.path.join(os.path.dirname(__file__), 'ecoli.fa')
-        if not os.path.exists(ecoli_fa):
-            print(f"E. coli reference not found: {ecoli_fa}")
+        reference_fa = args.reference or data_file_path(REFERENCE_FILE) or os.path.join(os.path.dirname(__file__), REFERENCE_FILE)
+        if not os.path.exists(reference_fa):
+            print(f"Reference FASTA not found: {reference_fa}")
             sys.exit(1)
+        regions_path = args.regions or DEFAULT_REGIONS_PATH
+        if not regions_path:
+            print(f"Region table not found: {REGION_TABLE}")
+            sys.exit(1)
+        try:
+            region_table = load_regions(regions_path)
+        except (OSError, ValueError) as e:
+            parser.error(str(e))
         os.makedirs(args.output_dir, exist_ok=True)
 
     if args.command == 'sra':
         if args.list_file:
-            process_id_list(args.list_file, args.output_dir, ecoli_fa, args.threshold, model_path=args.model, report_dir=args.report_dir, threads=args.threads, max_reads=args.max_reads, min_reads=args.min_reads)
+            process_id_list(args.list_file, args.output_dir, reference_fa, args.threshold, model_path=model_path, report_dir=args.report_dir, threads=args.threads, max_reads=args.max_reads, min_reads=args.min_reads, region_table=region_table)
         elif args.run_id:
-            ok, res = process_sra(args.run_id, args.output_dir, ecoli_fa, args.threshold, model_path=args.model, include_header=True, report_dir=args.report_dir, threads=args.threads, max_reads=args.max_reads, min_reads=args.min_reads)
+            ok, res = process_sra(args.run_id, args.output_dir, reference_fa, args.threshold, model_path=model_path, include_header=True, report_dir=args.report_dir, threads=args.threads, max_reads=args.max_reads, min_reads=args.min_reads, region_table=region_table)
             if ok:
                 outf = os.path.join(args.output_dir, f"{args.run_id}_hvrlocator_output.txt")
                 with open(outf, 'w') as f:
@@ -491,7 +634,7 @@ def main():
             for suffix in ('.gz', '.fastq', '.fq'):
                 if sid.endswith(suffix):
                     sid = sid[:-len(suffix)]
-        ok, res = process_fastq(args.fastq1, args.fastq2, sid, args.output_dir, ecoli_fa, args.threshold, model_path=args.model, include_header=True, report_dir=args.report_dir, threads=args.threads, min_reads=args.min_reads)
+        ok, res = process_fastq(args.fastq1, args.fastq2, sid, args.output_dir, reference_fa, args.threshold, model_path=model_path, include_header=True, report_dir=args.report_dir, threads=args.threads, min_reads=args.min_reads, region_table=region_table)
         if ok:
             outf = os.path.join(args.output_dir, f"{sid}_hvrlocator_output.txt")
             with open(outf, 'w') as f:
@@ -503,7 +646,7 @@ def main():
 
     elif args.command == 'fasta':
         sid = os.path.splitext(os.path.basename(args.fasta_file))[0]
-        res = process_fasta(args.fasta_file, args.threshold, sid, include_header=True, model_path=args.model)
+        res = process_fasta(args.fasta_file, args.threshold, sid, include_header=True, model_path=model_path, region_table=region_table)
         outf = os.path.join(args.output_dir, 'hvrlocator_output.txt')
         with open(outf, 'w') as f:
             f.write(res)

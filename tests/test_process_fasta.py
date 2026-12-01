@@ -3,7 +3,7 @@
 import pytest
 
 import hvrlocator
-from conftest import EXPECTED_COLUMNS, read_table
+from conftest import EXPECTED_COLUMNS, REGIONS_TSV, read_table
 
 
 def test_header_and_columns(aligned_fasta, tmp_path):
@@ -106,9 +106,10 @@ def test_model_note_does_not_crash(capsys, aligned_fasta):
 
 
 def test_regions_are_contiguous():
-    """The hard-coded region table covers consecutive coordinates."""
-    assert hvrlocator.regions[0][1] == 0
-    for (_, _, end), (_, next_start, _) in zip(hvrlocator.regions, hvrlocator.regions[1:]):
+    """The shipped region table covers consecutive coordinates."""
+    region_table = hvrlocator.load_regions(str(REGIONS_TSV))
+    assert region_table[0][1] == 0
+    for (_, _, end), (_, next_start, _) in zip(region_table, region_table[1:]):
         assert next_start == end + 1
 
 

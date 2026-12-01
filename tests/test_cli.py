@@ -126,3 +126,67 @@ def test_help_is_available(run_cli, subcommand):
     result = run_cli(subcommand, "--help")
     assert result.returncode == 0
     assert "usage:" in result.stdout
+
+
+@requires_tools
+def test_fastq_uses_the_shipped_model_by_default(run_cli, fastq_files, tmp_path, model_loadable):
+    out = tmp_path / "out"
+    result = run_cli("fastq", "-1", fastq_files["single"], "-o", out, "--threads", 2)
+    assert result.returncode == 0, result.stderr
+    assert "Primer prediction disabled" not in result.stdout
+    header, rows = read_table(out / "sample_se_hvrlocator_output.txt")
+    assert rows[0]["Primer_Presence"] in {"TRUE", "FALSE"}
+    assert 0.0 <= float(rows[0]["Score_Primer_Presence"]) <= 1.0
+
+
+@requires_tools
+def test_fastq_no_model_disables_primer_prediction(run_cli, fastq_files, tmp_path):
+    out = tmp_path / "out"
+    result = run_cli(
+        "fastq", "-1", fastq_files["single"], "-o", out, "--threads", 2, "--no-model"
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Primer prediction disabled" in result.stdout
+    header, rows = read_table(out / "sample_se_hvrlocator_output.txt")
+    assert rows[0]["Primer_Presence"] == "NA"
+    assert rows[0]["Score_Primer_Presence"] == "NA"
+
+
+def test_model_and_no_model_are_mutually_exclusive(run_cli, aligned_fasta, tmp_path):
+    out = tmp_path / "out"
+    result = run_cli("fasta", "-f", aligned_fasta, "-o", out, "-m", RF_MODEL, "--no-model")
+    assert result.returncode == 2
+    assert "not allowed with argument" in result.stderr
+
+
+def test_fasta_mode_does_not_use_the_default_model(run_cli, aligned_fasta, tmp_path):
+    out = tmp_path / "out"
+    result = run_cli("fasta", "-f", aligned_fasta, "-o", out)
+    assert result.returncode == 0, result.stderr
+    assert "cannot be used with FASTA" not in result.stdout
+
+
+@pytest.mark.parametrize("help_text", ["--reference", "--regions", "--model", "--no-model"])
+def test_help_lists_reference_regions_and_model(run_cli, help_text):
+    result = run_cli("fasta", "--help")
+    assert result.returncode == 0, result.stderr
+    assert help_text in result.stdout
+
+
+def test_help_hides_the_ecoli_aliases(run_cli):
+    result = run_cli("fastq", "--help")
+    assert result.returncode == 0, result.stderr
+    assert "--ecoli" not in result.stdout
+
+
+def test_reference_regions_and_model_are_adjacent_in_help(run_cli):
+    """--reference, --regions and the model options are one block in the help."""
+    for command in ("sra", "fastq", "fasta"):
+        result = run_cli(command, "--help")
+        assert result.returncode == 0, result.stderr
+        # one entry per option: the lines that start with a dash
+        options = [line.strip() for line in result.stdout.splitlines() if line.strip().startswith("-")]
+        start = next(i for i, line in enumerate(options) if line.startswith("--reference"))
+        assert [line.split()[0] for line in options[start:start + 4]] == [
+            "--reference", "--regions", "-m", "--no-model"
+        ], (command, options)

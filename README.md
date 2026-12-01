@@ -45,16 +45,10 @@ docker run --rm \
 On an Apple silicon or other non-x86_64 host add `--platform linux/amd64` to `docker
 run`.
 
-***Note***: The BioContainers bot builds the image shortly after each Bioconda
-release, so the tag for a brand-new version may not exist yet. In that case use the
-[conda](#using-conda-bioconda) or [source](#from-source-development) installation.
-
 ### Using conda (bioconda)
 
 HVRLocator is available from [Bioconda](https://anaconda.org/bioconda/hvrlocator). One
-command installs the tool together with all its dependencies (`sra-tools`, `fastp`,
-`vsearch`, `mafft`, `biopython`, `numpy`, `joblib` and the pinned `scikit-learn=1.1.3`
-that the Random Forest model was trained with):
+command installs the tool together with all its dependencies:
 
 ```bash
 conda create -n hvrlocator -y -c conda-forge -c bioconda hvrlocator
@@ -70,10 +64,6 @@ To add HVRLocator to an existing environment:
 ```bash
 conda install -y -c conda-forge -c bioconda hvrlocator
 ```
-
-The Bioconda package follows the released versions and can therefore lag behind this
-repository (for example the `fastq` mode is currently only available from the git
-version); install from source to get the latest features.
 
 ### From source (development)
 
@@ -92,7 +82,7 @@ conda activate hvrlocator-dev
 cd <PATH to FOLDER WHERE YOU WANT THE GITHUB REPO TO BE LOCATED>
 git clone https://github.com/fbcorrea/hvrlocator
 cd hvrlocator
-pip install -e ".[test]"
+pip install -e ".[test,model]"
 ```
 
 Run the test suite with `pytest` (see [Testing](#testing)).
@@ -172,21 +162,68 @@ again:
 hvrlocator table -i /path/to/hvrlocator_output.txt -o /path/to/output/folder
 ```
 
-### Reference sequence and Random Forest model
+### Reference sequence, HV regions and Random Forest model
 
 The E. coli reference (`ecoli.fa`) shipped with HVRLocator is used by default; point
-`--ecoli` to a different full-length 16S rRNA reference to override it:
+`--reference` to a different full-length 16S rRNA reference to override it:
 
 ```bash
-hvrlocator sra -r SRR1585194 -o /path/to/output/folder --ecoli /path/to/ecoli.fa
+hvrlocator sra -r SRR1585194 -o /path/to/output/folder --reference /path/to/reference.fa
 ```
 
-Primer presence is only predicted when a Random Forest model is passed with
-`-m/--model` (the model shipped as `rf_model.pkl` is not used unless requested):
+The old spelling `-e/--ecoli` still works but is no longer shown in `--help`.
+
+Which region is called *V1*, *V2*, ... and where it starts and ends is defined in the
+region table `ecoli.tsv` shipped with HVRLocator, which is used by default. It is a
+tab separated file with one row per region and the columns `region`, `start` and
+`end`; `#` comment lines and blank lines are ignored:
+
+```
+region	start	end
+V1	0	96
+V2	97	299
+...
+V9	1373	1600
+```
+
+Positions are 0-based and inclusive in the coordinates of the reference, i.e. one
+alignment column per reference position, the way `mafft --keeplength --addfragments`
+aligns reads to `ecoli.fa`. The region names are used verbatim in the output, both as
+the HV region labels and in the per-region coverage columns (`Cov_V1` ... `Cov_V9`
+for the shipped table). Pass `--regions` to use another definition, e.g. for a
+different reference or a finer split of the gene:
 
 ```bash
-hvrlocator sra -r SRR1585194 -o /path/to/output/folder -m /path/to/rf_model.pkl
+hvrlocator fastq -1 /path/to/reads.fastq.gz -o /path/to/output/folder \
+    --reference /path/to/other_reference.fa --regions /path/to/other_regions.tsv
 ```
+
+The region table must list the columns `region`, `start` and `end` (in any order and
+case, extra columns are ignored). The regions may be named and split as you like, but
+they should be sorted by position so that the reported start and end of a spanning
+region make sense.
+
+Note that in the shipped table V9 ends at 1600, i.e. beyond the last position of the
+1541 bp reference, so the coverage of V9 cannot exceed 0.74; shorten the interval in
+`ecoli.tsv` (or in your own table) if the denominator should match the real span.
+
+Primer presence is predicted with the Random Forest model `ecoli_rf_model.pkl` shipped
+with HVRLocator, which is used by default in the `sra` and `fastq` modes. `-m/--model`
+selects a different model, and `--no-model` switches primer prediction off, in which
+case `Primer_Presence` is reported as `NA`:
+
+```bash
+hvrlocator sra -r SRR1585194 -o /path/to/output/folder                  # shipped model
+hvrlocator sra -r SRR1585194 -o /path/to/output/folder --no-model       # no prediction
+hvrlocator sra -r SRR1585194 -o /path/to/output/folder -m my_model.pkl  # custom model
+```
+
+The shipped model was pickled with scikit-learn 1.1.3, which the conda package
+installs; a source installation needs it as well, e.g. `pip install "hvrlocator[model]"`
+(already included below). If scikit-learn is missing or incompatible, HVRLocator prints
+a single warning, carries on and reports `Primer_Presence` as `NA` instead of failing.
+The `fasta` mode cannot predict primer presence (ASV sequences have no quality scores)
+and only uses a model that is passed explicitly.
 
 ### Adjusting the coverage threshold
 
@@ -208,7 +245,7 @@ The following columns are shown in the output table:
 **•	Coverage-based HV Region:** Based on which V-regions passed the specified coverage threshold.<br/>
 **•	Coverage_HV_region:** Coverage value of V-regions.<br/>
 **•	Warnings:** Alerts about low coverage regions.<br/>
-**•	Cov_V1 to Cov_V9:** Coverage values (0-1) for each HV region.<br/>
+**•	Cov_V1 to Cov_V9:** Coverage values (0-1) for each HV region (named after the region table, so a custom `--regions` file yields e.g. `Cov_left`).<br/>
 
 ## Random Forest Model
 
@@ -219,9 +256,12 @@ A detailed description of the Random Forest model generation is available [here]
 - `hvrlocator.py`: The main script that handles SRA, FASTQ and FASTA processing.
   - `process_fastq()`: shared FASTQ pipeline (fastp → merge/convert → MAFFT → `process_fasta()`), used by the `fastq` mode and by `process_sra()`.
   - `process_sra()`: downloads an SRA run with fastq-dump and delegates to `process_fastq()`.
+  - `load_regions()`: reads the region table (`ecoli.tsv`) that names the HV regions and gives their boundaries.
+- `ecoli.tsv`: The region table defining the names and positions of the HV regions (default for `--regions`).
+- `ecoli.fa`, `ecoli_rf_model.pkl`: The default reference sequence and the Random Forest model.
 - `tests/`: pytest suite for the `fastq`, `fasta` and `table` modes.
 - `.github/workflows/tests.yml`: CI that installs the tools with conda and runs the suite.
-- `setup.py`: used for installing the package.
+- `setup.py`: used for installing the package; it installs `ecoli.fa`, `ecoli.tsv` and `ecoli_rf_model.pkl` next to the module and into `share/hvrlocator`.
 
 ## Testing
 
@@ -230,7 +270,7 @@ tested because it downloads data from NCBI. Test data is generated from the bund
 `ecoli.fa`, so no network access and no extra fixtures are needed:
 
 ```bash
-pip install -e ".[test]"
+pip install -e ".[test,model]"
 pytest
 ```
 
@@ -273,4 +313,4 @@ Contributions to HVRLocator are welcome. Please feel free to submit a Pull Reque
 ## License
 
 This repository is licensed under the terms of the MIT License. 
-The files "rf_model.pkl", "ecoli.fa", "mafft.fa" and "query.fa" are released under the Creative Commons CC0 1.0 Universal Public Domain Dedication (CC0 1.0 Universal).
+The files "ecoli_rf_model.pkl", "ecoli.fa", "ecoli.tsv", "mafft.fa" and "query.fa" are released under the Creative Commons CC0 1.0 Universal Public Domain Dedication (CC0 1.0 Universal).

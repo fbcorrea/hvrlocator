@@ -1,0 +1,29 @@
+# Hypervariable region boundaries of the Escherichia coli 16S rRNA gene
+# (J01859.1, the full-length reference distributed as ecoli.fa, 1541 bp).
+#
+# Columns (tab separated):
+#   region   name of the region; used verbatim as the label in the output
+#            columns Predicted_HV_region_*, Coverage_based_HV_region_* and
+#            for the per-region coverage columns Cov_<region>
+#   start    first position of the region
+#   end      last position of the region (inclusive)
+#
+# Positions are 0-based and inclusive and refer to the reference, i.e. the
+# coordinate system of the alignment produced with
+#     mafft --keeplength --addfragments <sequences> ecoli.fa
+# where every alignment column is exactly one reference position.
+#
+# The regions are contiguous and cover the whole reference. Pass --regions to
+# use a different definition (for another reference, or to split the gene
+# differently); the file only has to provide the three columns above, while
+# '#' comments and blank lines are ignored.
+region	start	end
+V1	0	96
+V2	97	299
+V3	300	479
+V4	480	811
+V5	812	885
+V6	886	1065
+V7	1066	1180
+V8	1181	1372
+V9	1373	1600
