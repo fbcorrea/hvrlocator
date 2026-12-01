@@ -44,13 +44,21 @@ READ_START_RANGE = (400, 450)
 N_READS = 600
 
 EXPECTED_COLUMNS = [
-    "Sample_ID", "Primer_Presence", "Score_Primer_Presence",
-    "Min_Alignment_start", "Max_Alignment_end",
-    "Average_Alignment_start", "Average_Alignment_end",
-    "Median_Alignment_start", "Median_Alignment_end",
-    "Predicted_HV_region_start", "Predicted_HV_region_end",
-    "Coverage_based_HV_region_start", "Coverage_based_HV_region_end",
-    "Coverage_HV_region_start", "Coverage_HV_region_end",
+    "Sample_ID",
+    "Primer_Presence",
+    "Score_Primer_Presence",
+    "Min_Alignment_start",
+    "Max_Alignment_end",
+    "Average_Alignment_start",
+    "Average_Alignment_end",
+    "Median_Alignment_start",
+    "Median_Alignment_end",
+    "Predicted_HV_region_start",
+    "Predicted_HV_region_end",
+    "Coverage_based_HV_region_start",
+    "Coverage_based_HV_region_end",
+    "Coverage_HV_region_start",
+    "Coverage_HV_region_end",
     "Warnings",
 ] + [f"Cov_V{n}" for n in range(1, 10)]
 
@@ -83,15 +91,17 @@ def make_reads(ecoli_seq, n=N_READS, seed=42, reverse=False):
     records = []
     for i in range(n):
         start = rng.randint(*READ_START_RANGE)
-        seq = ecoli_seq[start:start + READ_LENGTH] + ADAPTER
+        seq = ecoli_seq[start : start + READ_LENGTH] + ADAPTER
         if reverse:
             seq = str(Seq(seq).reverse_complement())
-        records.append(SeqRecord(
-            Seq(seq),
-            id=f"read{i}",
-            description="",
-            letter_annotations={"phred_quality": [rng.randint(28, 40)] * len(seq)},
-        ))
+        records.append(
+            SeqRecord(
+                Seq(seq),
+                id=f"read{i}",
+                description="",
+                letter_annotations={"phred_quality": [rng.randint(28, 40)] * len(seq)},
+            )
+        )
     return records
 
 
@@ -137,7 +147,7 @@ def aligned_fasta(tmp_path_factory, ecoli_seq):
     records = []
     for index, shift in enumerate((0, 0, 1)):
         start, end = v4_start + shift, v4_end + shift
-        gapped = "-" * start + ecoli_seq[start:end + 1] + "-" * (length - end - 1)
+        gapped = "-" * start + ecoli_seq[start : end + 1] + "-" * (length - end - 1)
         records.append(SeqRecord(Seq(gapped), id=f"asv{index + 1}", description=""))
 
     path = tmp_path_factory.mktemp("fasta") / "asvs.fasta"
@@ -193,6 +203,7 @@ def legacy_estimator():
 @pytest.fixture(scope="session")
 def run_cli():
     """Invoke ``hvrlocator.py`` in a subprocess and return the CompletedProcess."""
+
     def _run(*args, cwd=None, timeout=900):
         return subprocess.run(
             [sys.executable, str(REPO_ROOT / "hvrlocator.py"), *[str(arg) for arg in args]],

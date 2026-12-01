@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-import argparse, json, os
+import argparse
+import json
+import os
+from datetime import datetime
+
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
 from sklearn.model_selection import StratifiedShuffleSplit
-from datetime import datetime
 
 from tools.export_model import export_arrays
 
@@ -25,8 +28,10 @@ Outputs (under --outdir, default: eval/):
   - model/feature_cols.json
 """
 
+
 def ensure_dir(p):
     os.makedirs(p, exist_ok=True)
+
 
 def main():
     ap = argparse.ArgumentParser(description="Train + evaluate RF model for primer detection")
@@ -34,18 +39,23 @@ def main():
     ap.add_argument("--with-primers", required=True, help="TSV for primer samples")
     ap.add_argument("--id-col", default="Sample_ID", help="Identifier column name")
     ap.add_argument("--outdir", default="eval", help="Output root directory")
-    ap.add_argument("--model-out", default=None, help="Path to save model (overrides default under outdir)")
+    ap.add_argument(
+        "--model-out", default=None, help="Path to save model (overrides default under outdir)"
+    )
     ap.add_argument("--test-size", type=float, default=0.2, help="Test fraction (default 0.2)")
     ap.add_argument("--seed", type=int, default=42, help="Random seed")
     ap.add_argument("--n-estimators", type=int, default=100, help="RF trees (default 100)")
-    ap.add_argument("--no-refit", action="store_true",
-                    help="Do NOT refit on full data after evaluation; keep train-split model")
+    ap.add_argument(
+        "--no-refit",
+        action="store_true",
+        help="Do NOT refit on full data after evaluation; keep train-split model",
+    )
     args = ap.parse_args()
 
     np.random.seed(args.seed)
 
     # Load
-    df_no   = pd.read_csv(args.no_primers, sep="\t")
+    df_no = pd.read_csv(args.no_primers, sep="\t")
     df_with = pd.read_csv(args.with_primers, sep="\t")
     df_no["label"] = 0
     df_with["label"] = 1
@@ -60,10 +70,10 @@ def main():
 
     # Split (stratified 80/20)
     splitter = StratifiedShuffleSplit(n_splits=1, test_size=args.test_size, random_state=args.seed)
-    (train_idx, test_idx) = next(splitter.split(X, y))
+    train_idx, test_idx = next(splitter.split(X, y))
     Xtr, Xte = X[train_idx], X[test_idx]
     ytr, yte = y[train_idx], y[test_idx]
-    id_tr, id_te = ids.iloc[train_idx].astype(str).values, ids.iloc[test_idx].astype(str).values
+    id_te = ids.iloc[test_idx].astype(str).values
 
     # Train
     rf = RandomForestClassifier(n_estimators=args.n_estimators, random_state=args.seed, n_jobs=-1)
@@ -72,39 +82,47 @@ def main():
     # Evaluate
     ypred = rf.predict(Xte)
     acc = accuracy_score(yte, ypred)
-    rep = classification_report(yte, ypred, target_names=["no-primer","primer"], output_dict=True, digits=4)
-    cm  = confusion_matrix(yte, ypred, labels=[0,1])
+    rep = classification_report(
+        yte, ypred, target_names=["no-primer", "primer"], output_dict=True, digits=4
+    )
+    cm = confusion_matrix(yte, ypred, labels=[0, 1])
 
     # Prepare output dirs
-    metrics_dir = os.path.join(args.outdir, "metrics"); ensure_dir(metrics_dir)
-    preds_dir   = os.path.join(args.outdir, "predictions"); ensure_dir(preds_dir)
-    model_dir   = os.path.join(args.outdir, "model"); ensure_dir(model_dir)
+    metrics_dir = os.path.join(args.outdir, "metrics")
+    ensure_dir(metrics_dir)
+    preds_dir = os.path.join(args.outdir, "predictions")
+    ensure_dir(preds_dir)
+    model_dir = os.path.join(args.outdir, "model")
+    ensure_dir(model_dir)
 
     # Save predictions
-    pred_df = pd.DataFrame({
-        "id": id_te,
-        "true_label": yte,
-        "pred_label": ypred,
-        "proba_primer": rf.predict_proba(Xte)[:,1]
-    })
+    pred_df = pd.DataFrame(
+        {
+            "id": id_te,
+            "true_label": yte,
+            "pred_label": ypred,
+            "proba_primer": rf.predict_proba(Xte)[:, 1],
+        }
+    )
     pred_df.to_csv(os.path.join(preds_dir, "test_predictions.csv"), index=False)
 
     # Save metrics (JSON + CSV) and confusion matrix
     with open(os.path.join(metrics_dir, "classification_report.json"), "w") as f:
-        json.dump({
-            "generated_at": datetime.utcnow().isoformat()+"Z",
-            "accuracy": acc,
-            "report": rep
-        }, f, indent=2)
+        json.dump(
+            {"generated_at": datetime.utcnow().isoformat() + "Z", "accuracy": acc, "report": rep},
+            f,
+            indent=2,
+        )
 
     # Flatten to CSV
     rep_df = pd.DataFrame(rep).T
-    rep_df.loc["accuracy","precision"] = ""
-    rep_df.loc["accuracy","recall"] = acc
+    rep_df.loc["accuracy", "precision"] = ""
+    rep_df.loc["accuracy", "recall"] = acc
     rep_df.to_csv(os.path.join(metrics_dir, "classification_report.csv"))
 
-    cm_df = pd.DataFrame(cm, index=["true:no-primer","true:primer"],
-                            columns=["pred:no-primer","pred:primer"])
+    cm_df = pd.DataFrame(
+        cm, index=["true:no-primer", "true:primer"], columns=["pred:no-primer", "pred:primer"]
+    )
     cm_df.to_csv(os.path.join(metrics_dir, "confusion_matrix.csv"))
 
     # Optionally refit on full data for final model
@@ -112,7 +130,9 @@ def main():
     if args.no_refit:
         final_rf = rf
     else:
-        final_rf = RandomForestClassifier(n_estimators=args.n_estimators, random_state=args.seed, n_jobs=-1)
+        final_rf = RandomForestClassifier(
+            n_estimators=args.n_estimators, random_state=args.seed, n_jobs=-1
+        )
         final_rf.fit(X, y)
     np.savez_compressed(model_path, **export_arrays(final_rf, feature_cols))
 
@@ -124,6 +144,7 @@ def main():
     print(f"[OK] Metrics written to: {metrics_dir}")
     print(f"[OK] Predictions written to: {os.path.join(preds_dir, 'test_predictions.csv')}")
     print(f"[OK] Model saved to: {model_path}")
+
 
 if __name__ == "__main__":
     main()

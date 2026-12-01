@@ -49,7 +49,7 @@ def test_partial_coverage_falls_back_to_best_region(tmp_path, ecoli_seq):
     length = len(ecoli_seq)
     # cover only the first half of V4 (480-645)
     start, end = 480, 645
-    gapped = "-" * start + ecoli_seq[start:end + 1] + "-" * (length - end - 1)
+    gapped = "-" * start + ecoli_seq[start : end + 1] + "-" * (length - end - 1)
     fasta = tmp_path / "half_v4.fasta"
     fasta.write_text(f">s1\n{gapped}\n>s2\n{gapped}\n")
 
@@ -67,7 +67,7 @@ def test_partial_coverage_warning(tmp_path, ecoli_seq):
     length = len(ecoli_seq)
     # cover V4 completely and V5 only partially (up to position 849)
     start, end = 480, 849
-    gapped = "-" * start + ecoli_seq[start:end + 1] + "-" * (length - end - 1)
+    gapped = "-" * start + ecoli_seq[start : end + 1] + "-" * (length - end - 1)
     fasta = tmp_path / "partial.fasta"
     fasta.write_text(f">s1\n{gapped}\n>s2\n{gapped}\n")
 

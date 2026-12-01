@@ -28,8 +28,19 @@ def test_fastq_single_end(run_cli, fastq_files, tmp_path):
 def test_fastq_paired_end_with_model_and_sample_id(run_cli, fastq_files, tmp_path, model_loadable):
     out = tmp_path / "out"
     result = run_cli(
-        "fastq", "-1", fastq_files["forward"], "-2", fastq_files["reverse"],
-        "-o", out, "-s", "my_sample", "-m", RF_MODEL, "--threads", 2,
+        "fastq",
+        "-1",
+        fastq_files["forward"],
+        "-2",
+        fastq_files["reverse"],
+        "-o",
+        out,
+        "-s",
+        "my_sample",
+        "-m",
+        RF_MODEL,
+        "--threads",
+        2,
     )
     assert result.returncode == 0, result.stderr
     output = out / "my_sample_hvrlocator_output.txt"
@@ -48,8 +59,13 @@ def test_fastq_missing_input_exits_with_usage(run_cli, tmp_path):
 
 def test_fastq_missing_mate_exits_with_usage(run_cli, fastq_files, tmp_path):
     result = run_cli(
-        "fastq", "-1", fastq_files["single"], "-2", tmp_path / "nope_2.fastq",
-        "-o", tmp_path / "out",
+        "fastq",
+        "-1",
+        fastq_files["single"],
+        "-2",
+        tmp_path / "nope_2.fastq",
+        "-o",
+        tmp_path / "out",
     )
     assert result.returncode == 2
     assert "FASTQ file not found" in result.stderr
@@ -63,9 +79,7 @@ def test_fastq_low_read_count_exits_nonzero(run_cli, fastq_files, tmp_path):
 
 
 def test_fastq_rejects_invalid_threshold(run_cli, fastq_files, tmp_path):
-    result = run_cli(
-        "fastq", "-1", fastq_files["single"], "-o", tmp_path / "out", "-t", "1.5"
-    )
+    result = run_cli("fastq", "-1", fastq_files["single"], "-o", tmp_path / "out", "-t", "1.5")
     assert result.returncode == 2
     assert "Threshold must be between 0 and 1" in result.stderr
 
@@ -142,9 +156,7 @@ def test_fastq_uses_the_shipped_model_by_default(run_cli, fastq_files, tmp_path,
 @requires_tools
 def test_fastq_no_model_disables_primer_prediction(run_cli, fastq_files, tmp_path):
     out = tmp_path / "out"
-    result = run_cli(
-        "fastq", "-1", fastq_files["single"], "-o", out, "--threads", 2, "--no-model"
-    )
+    result = run_cli("fastq", "-1", fastq_files["single"], "-o", out, "--threads", 2, "--no-model")
     assert result.returncode == 0, result.stderr
     assert "Primer prediction disabled" in result.stdout
     header, rows = read_table(out / "sample_se_hvrlocator_output.txt")
@@ -185,8 +197,13 @@ def test_reference_regions_and_model_are_adjacent_in_help(run_cli):
         result = run_cli(command, "--help")
         assert result.returncode == 0, result.stderr
         # one entry per option: the lines that start with a dash
-        options = [line.strip() for line in result.stdout.splitlines() if line.strip().startswith("-")]
+        options = [
+            line.strip() for line in result.stdout.splitlines() if line.strip().startswith("-")
+        ]
         start = next(i for i, line in enumerate(options) if line.startswith("--reference"))
-        assert [line.split()[0] for line in options[start:start + 4]] == [
-            "--reference", "--regions", "-m", "--no-model"
+        assert [line.split()[0] for line in options[start : start + 4]] == [
+            "--reference",
+            "--regions",
+            "-m",
+            "--no-model",
         ], (command, options)

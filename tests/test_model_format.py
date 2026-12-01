@@ -41,38 +41,38 @@ def test_shipped_model_is_an_npz():
 def test_shipped_model_layout(model_loadable):
     model = hvrlocator.load_rf_model(str(RF_MODEL))
     assert set(model) == FORMAT_KEYS
-    assert int(model['format_version']) == hvrlocator.MODEL_FORMAT_VERSION
-    assert int(model['n_features']) == len(hvrlocator.FEATURE_COLUMNS)
-    assert [str(c) for c in model['feature_columns']] == hvrlocator.FEATURE_COLUMNS
-    assert model['classes'].tolist() == [0, 1]
+    assert int(model["format_version"]) == hvrlocator.MODEL_FORMAT_VERSION
+    assert int(model["n_features"]) == len(hvrlocator.FEATURE_COLUMNS)
+    assert [str(c) for c in model["feature_columns"]] == hvrlocator.FEATURE_COLUMNS
+    assert model["classes"].tolist() == [0, 1]
 
-    offsets = model['tree_offsets']
-    n_nodes = len(model['left'])
-    assert len(offsets) - 1 == 100                      # one entry per tree
+    offsets = model["tree_offsets"]
+    n_nodes = len(model["left"])
+    assert len(offsets) - 1 == 100  # one entry per tree
     assert offsets[0] == 0 and offsets[-1] == n_nodes
     assert np.all(np.diff(offsets) > 0)
-    for key in ('left', 'right', 'feature', 'threshold', 'proba'):
+    for key in ("left", "right", "feature", "threshold", "proba"):
         assert len(model[key]) == n_nodes
-    assert (model['left'] == -1).sum() == (model['right'] == -1).sum()
-    assert np.all((model['proba'] >= 0) & (model['proba'] <= 1))
+    assert (model["left"] == -1).sum() == (model["right"] == -1).sum()
+    assert np.all((model["proba"] >= 0) & (model["proba"] <= 1))
 
 
 def test_traversal_follows_the_split_rule():
     """Hand-built two-leaf tree: the walk must pick the leaf the thresholds imply."""
     model = {
-        'format_version': np.int64(1),
-        'n_features': np.int64(1),
-        'feature_columns': np.array(['only']),
-        'classes': np.array([0, 1]),
-        'tree_offsets': np.array([0, 3], dtype=np.int32),
-        'left': np.array([1, -1, -1], dtype=np.int32),
-        'right': np.array([2, -1, -1], dtype=np.int32),
-        'feature': np.array([0, -2, -2], dtype=np.int16),
-        'threshold': np.array([2.5, -2.0, -2.0]),
-        'proba': np.array([0.5, 0.2, 0.9]),
+        "format_version": np.int64(1),
+        "n_features": np.int64(1),
+        "feature_columns": np.array(["only"]),
+        "classes": np.array([0, 1]),
+        "tree_offsets": np.array([0, 3], dtype=np.int32),
+        "left": np.array([1, -1, -1], dtype=np.int32),
+        "right": np.array([2, -1, -1], dtype=np.int32),
+        "feature": np.array([0, -2, -2], dtype=np.int16),
+        "threshold": np.array([2.5, -2.0, -2.0]),
+        "proba": np.array([0.5, 0.2, 0.9]),
     }
     assert hvrlocator.predict_rf_proba(model, [1.0]) == pytest.approx(0.2)
-    assert hvrlocator.predict_rf_proba(model, [2.5]) == pytest.approx(0.2)   # <= goes left
+    assert hvrlocator.predict_rf_proba(model, [2.5]) == pytest.approx(0.2)  # <= goes left
     assert hvrlocator.predict_rf_proba(model, [2.5001]) == pytest.approx(0.9)
 
 
@@ -87,12 +87,12 @@ def test_shipped_model_keeps_its_predictions(model_loadable):
     rng = np.random.default_rng(2024)
     random_vectors = [np.round(rng.uniform(0, 40, 16), 6).tolist() for _ in range(2)]
     features = {
-        'all_zero': [0.0] * 16,
-        'no_reads': [0] * 16,
-        'high_quality_pair': [0, 0, 0, 0, 0, 0, 0, 0, 300, 38.2, 38, 1.4, 35, 40, 38, 39],
-        'low_quality_pair': [300, 12.1, 12, 3.9, 3, 25, 9, 15, 0, 0, 0, 0, 0, 0, 0, 0],
-        'random_0': random_vectors[0],
-        'random_1': random_vectors[1],
+        "all_zero": [0.0] * 16,
+        "no_reads": [0] * 16,
+        "high_quality_pair": [0, 0, 0, 0, 0, 0, 0, 0, 300, 38.2, 38, 1.4, 35, 40, 38, 39],
+        "low_quality_pair": [300, 12.1, 12, 3.9, 3, 25, 9, 15, 0, 0, 0, 0, 0, 0, 0, 0],
+        "random_0": random_vectors[0],
+        "random_1": random_vectors[1],
     }
     for name, vector in features.items():
         assert hvrlocator.predict_rf_proba(model, vector) == GOLDEN_PREDICTIONS[name], name
@@ -150,7 +150,7 @@ def test_npz_without_the_format_keys_is_rejected(tmp_path):
 
 def test_npz_with_another_format_version_is_rejected(tmp_path, model_loadable):
     model = dict(hvrlocator.load_rf_model(str(RF_MODEL)))
-    model['format_version'] = np.int64(99)
+    model["format_version"] = np.int64(99)
     path = tmp_path / "v99.npz"
     np.savez(path, **model)
     with pytest.raises(ValueError, match="format version 99"):
@@ -159,7 +159,7 @@ def test_npz_with_another_format_version_is_rejected(tmp_path, model_loadable):
 
 def test_npz_trained_on_other_features_is_rejected(tmp_path, model_loadable):
     model = dict(hvrlocator.load_rf_model(str(RF_MODEL)))
-    model['feature_columns'] = np.array(['left'] + hvrlocator.FEATURE_COLUMNS[1:])
+    model["feature_columns"] = np.array(["left"] + hvrlocator.FEATURE_COLUMNS[1:])
     path = tmp_path / "columns.npz"
     np.savez(path, **model)
     with pytest.raises(ValueError, match="trained on other features"):

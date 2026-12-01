@@ -47,25 +47,25 @@ def export_arrays(model, feature_columns):
     for base, est in zip(offsets[:-1], trees):
         for children, out in ((est.tree_.children_left, left), (est.tree_.children_right, right)):
             idx = children.astype(np.int64).copy()
-            idx[idx >= 0] += base           # per-tree index -> absolute index
+            idx[idx >= 0] += base  # per-tree index -> absolute index
             out.append(idx)
 
     def join(parts, dtype):
         return np.concatenate(parts).astype(dtype)
 
     return {
-        'format_version': np.int64(MODEL_FORMAT_VERSION),
-        'n_features': np.int64(model.n_features_in_),
-        'feature_columns': np.array([str(c) for c in feature_columns]),
-        'classes': model.classes_.astype(np.int64),
-        'tree_offsets': offsets.astype(np.int32),
-        'left': join(left, np.int32),
-        'right': join(right, np.int32),
-        'feature': join([e.tree_.feature for e in trees], np.int16),
-        'threshold': join([e.tree_.threshold for e in trees], np.float64),
-        'proba': join(
+        "format_version": np.int64(MODEL_FORMAT_VERSION),
+        "n_features": np.int64(model.n_features_in_),
+        "feature_columns": np.array([str(c) for c in feature_columns]),
+        "classes": model.classes_.astype(np.int64),
+        "tree_offsets": offsets.astype(np.int32),
+        "left": join(left, np.int32),
+        "right": join(right, np.int32),
+        "feature": join([e.tree_.feature for e in trees], np.int16),
+        "threshold": join([e.tree_.threshold for e in trees], np.float64),
+        "proba": join(
             [e.tree_.value[:, 0, 1] / e.tree_.value[:, 0, :].sum(axis=1) for e in trees],
             np.float64,
         ),
-        'sklearn_version': np.array(sklearn.__version__),
+        "sklearn_version": np.array(sklearn.__version__),
     }

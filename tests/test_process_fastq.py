@@ -5,10 +5,6 @@ after the download (fastp, merge/convert, MAFFT, HV assignment) is what these
 tests exercise, via the same process_fastq() entry point process_sra uses.
 """
 
-import os
-
-import pytest
-
 import hvrlocator
 from conftest import EXPECTED_COLUMNS, RF_MODEL, requires_tools
 
@@ -38,15 +34,25 @@ def test_single_end_plain(fastq_files, reference_fa, tmp_path):
     assert "below threshold of 0.6" in row["Warnings"]
     # fastp intermediate products are kept in <output>/<sample>/
     work = tmp_path / "se_sample"
-    for name in ("se_sample_fastp_1.fastq", "se_sample_processed.fasta",
-                 "se_sample_aligned.fasta", "se_sample_fastp.html"):
+    for name in (
+        "se_sample_fastp_1.fastq",
+        "se_sample_processed.fasta",
+        "se_sample_aligned.fasta",
+        "se_sample_fastp.html",
+    ):
         assert (work / name).is_file()
 
 
 def test_single_end_gzip_with_model(fastq_files, reference_fa, tmp_path, model_loadable):
     ok, line = hvrlocator.process_fastq(
-        str(fastq_files["single_gz"]), None, "se_gz", str(tmp_path), reference_fa, 0.6,
-        model_path=str(RF_MODEL), threads=2,
+        str(fastq_files["single_gz"]),
+        None,
+        "se_gz",
+        str(tmp_path),
+        reference_fa,
+        0.6,
+        model_path=str(RF_MODEL),
+        threads=2,
     )
     assert ok, line
     row = _row(line)
@@ -59,8 +65,14 @@ def test_single_end_gzip_with_model(fastq_files, reference_fa, tmp_path, model_l
 def test_paired_end_with_report_dir(fastq_files, reference_fa, tmp_path):
     report_dir = tmp_path / "reports"
     ok, line = hvrlocator.process_fastq(
-        str(fastq_files["forward"]), str(fastq_files["reverse"]), "pe_sample",
-        str(tmp_path), reference_fa, 0.6, report_dir=str(report_dir), threads=2,
+        str(fastq_files["forward"]),
+        str(fastq_files["reverse"]),
+        "pe_sample",
+        str(tmp_path),
+        reference_fa,
+        0.6,
+        report_dir=str(report_dir),
+        threads=2,
     )
     assert ok, line
     row = _row(line)
@@ -92,8 +104,12 @@ def test_missing_inputs_are_reported(tmp_path, fastq_files, reference_fa):
     assert "FASTQ file not found" in message
 
     ok, message = hvrlocator.process_fastq(
-        str(fastq_files["single"]), str(tmp_path / "absent_2.fastq"), "missing",
-        str(tmp_path), reference_fa, 0.6,
+        str(fastq_files["single"]),
+        str(tmp_path / "absent_2.fastq"),
+        "missing",
+        str(tmp_path),
+        reference_fa,
+        0.6,
     )
     assert ok is False
     assert "FASTQ file not found" in message
@@ -110,8 +126,14 @@ def test_low_read_count_is_skipped(fastq_files, reference_fa, tmp_path):
 
 def test_min_reads_can_be_lowered(fastq_files, reference_fa, tmp_path):
     ok, line = hvrlocator.process_fastq(
-        str(fastq_files["small"]), None, "small", str(tmp_path), reference_fa, 0.6,
-        threads=2, min_reads=0,
+        str(fastq_files["small"]),
+        None,
+        "small",
+        str(tmp_path),
+        reference_fa,
+        0.6,
+        threads=2,
+        min_reads=0,
     )
     assert ok, line
     assert _row(line)["Sample_ID"] == "small"

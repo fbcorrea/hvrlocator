@@ -12,7 +12,7 @@ import os
 import pytest
 
 import hvrlocator
-from conftest import REFERENCE_FA, EXPECTED_COLUMNS, REGIONS_TSV, read_table
+from conftest import EXPECTED_COLUMNS, REFERENCE_FA, REGIONS_TSV, read_table
 
 #: The boundaries HVRLocator has always used, in reference coordinates.
 SHIPPED_REGIONS = [
@@ -39,6 +39,7 @@ def write_table(path, text):
 # The shipped table
 # --------------------------------------------------------------------------
 
+
 def test_shipped_table_is_found_next_to_the_module():
     assert hvrlocator.DEFAULT_REGIONS_PATH is not None
     assert os.path.samefile(hvrlocator.DEFAULT_REGIONS_PATH, REGIONS_TSV)
@@ -61,6 +62,7 @@ def test_regions_do_not_overlap():
 # --------------------------------------------------------------------------
 # Parsing
 # --------------------------------------------------------------------------
+
 
 def test_comments_and_blank_lines_are_ignored(tmp_path):
     path = write_table(
@@ -112,14 +114,13 @@ def test_missing_file_raises_oserror(tmp_path):
 # A custom table reaches the output
 # --------------------------------------------------------------------------
 
+
 def test_custom_table_drives_the_output_columns(aligned_fasta, tmp_path):
     """The aligned fixture spans 480-811, split into 'left' and 'right' here."""
     path = write_table(tmp_path / "custom.tsv", CUSTOM_TABLE)
     region_table = hvrlocator.load_regions(path)
 
-    line = hvrlocator.process_fasta(
-        str(aligned_fasta), 0.6, "asv", region_table=region_table
-    )
+    line = hvrlocator.process_fasta(str(aligned_fasta), 0.6, "asv", region_table=region_table)
     header, *rest = line.strip().split("\n")
     assert header.split("\t")[-2:] == ["Cov_left", "Cov_right"]
 
@@ -153,6 +154,7 @@ def test_custom_table_with_uncovered_region(aligned_fasta, tmp_path):
 # --------------------------------------------------------------------------
 # Command line
 # --------------------------------------------------------------------------
+
 
 def test_cli_fasta_with_custom_regions(run_cli, aligned_fasta, tmp_path):
     table = write_table(tmp_path / "custom.tsv", CUSTOM_TABLE)

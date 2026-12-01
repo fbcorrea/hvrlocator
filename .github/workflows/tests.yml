@@ -52,3 +52,24 @@ jobs:
 
       - name: Run test suite
         run: micromamba run -n hvrlocator pytest -v
+
+  ruff:
+    name: ruff (formatting and linting)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Pinned: a new ruff release could otherwise turn the check red without
+      # anyone touching this repository.
+      - name: Install ruff
+        run: pip install "ruff==0.17.6"
+
+      - name: Check formatting
+        run: ruff format --check --diff .
+
+      - name: Lint (import order included)
+        run: ruff check --output-format=concise .

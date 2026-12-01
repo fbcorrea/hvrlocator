@@ -11,7 +11,7 @@ setup(
     name="hvrlocator",
     version="0.2",
     description="Locate the hypervariable regions of the 16S rRNA gene in sequencing reads",
-    py_modules=['hvrlocator'],
+    py_modules=["hvrlocator"],
     data_files=[
         ("share/hvrlocator", DATA_FILES),
         ("", DATA_FILES),
@@ -21,19 +21,15 @@ setup(
             "hvrlocator=hvrlocator:main",
         ],
     },
-    install_requires=[
-        "biopython",
-        "numpy",
-        "scipy",
-        "matplotlib"
-    ],
+    install_requires=["biopython", "numpy", "scipy", "matplotlib"],
     python_requires=">=3.7",
     extras_require={
         # scikit-learn and joblib are not needed to run HVRLocator (the shipped
         # model is an npz read with numpy): the test suite reads the pickle the
         # npz replaced with them to check that the two agree and that the arrays
         # written by tools/export_model.py reproduce the forest scikit-learn
-        # builds, and rf_model_hvrlocator.py needs scikit-learn to train one.
-        "test": ["joblib", "pytest", "scikit-learn"],
+        # builds, and rf_model_hvrlocator.py needs scikit-learn to train one. ruff
+        # is what the "ruff" CI job runs, pinned to the same version there.
+        "test": ["joblib", "pytest", "ruff==0.17.6", "scikit-learn"],
     },
 )

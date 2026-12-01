@@ -296,6 +296,21 @@ Tests that need `fastp`, `vsearch` and `mafft` are skipped automatically when th
 tools are not on `PATH`, so the unit tests still run on a bare environment. CI runs
 the full suite on Python 3.9 and 3.10 with the tools installed from bioconda.
 
+### Formatting and linting
+
+The Python code is formatted and linted with [ruff](https://docs.astral.sh/ruff/)
+using the settings in `pyproject.toml` (100 columns). A separate CI job fails if either
+check drifts:
+
+```bash
+pip install "ruff==0.17.6"
+ruff check --fix .   # imports (I), pyflakes (F), pycodestyle E4/E7/E9, pyupgrade (UP)
+ruff format .        # or: ruff check . and ruff format --check --diff .  to only report
+```
+
+`ruff format` does not sort imports, so import order is enforced by the `I` rules of
+`ruff check` instead.
+
 ## Possible Errors and Troubleshooting
 **1. FastQ Files Not Found** <br/>
 ***Error Message:** Error: No FASTQ files found after fastq-dump*<br/>
