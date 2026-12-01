@@ -193,6 +193,23 @@ A detailed description of the Random Forest model generation is available [here]
 - `hvrlocator.py`: The main script that handles SRA, FASTQ and FASTA processing.
   - `process_fastq()`: shared FASTQ pipeline (fastp → merge/convert → MAFFT → `process_fasta()`), used by the `fastq` mode and by `process_sra()`.
   - `process_sra()`: downloads an SRA run with fastq-dump and delegates to `process_fastq()`.
+- `tests/`: pytest suite for the `fastq`, `fasta` and `table` modes.
+- `.github/workflows/tests.yml`: CI that installs the tools with conda and runs the suite.
+
+## Testing
+
+The test suite covers the `fastq`, `fasta` and `table` modes; the `sra` mode is not
+tested because it downloads data from NCBI. Test data is generated from the bundled
+`ecoli.fa`, so no network access and no extra fixtures are needed:
+
+```bash
+pip install -e ".[test]"
+pytest
+```
+
+Tests that need `fastp`, `vsearch` and `mafft` are skipped automatically when those
+tools are not on `PATH`, so the unit tests still run on a bare environment. CI runs
+the full suite on Python 3.9 and 3.10 with the tools installed from bioconda.
 - `setup.py`: Used for installing the package.
 
 ## Possible Errors and Troubleshooting

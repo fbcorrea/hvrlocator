@@ -16,4 +16,7 @@ setup(
         "matplotlib"
     ],
     python_requires=">=3.7",
+    extras_require={
+        "test": ["pytest"],
+    },
 )

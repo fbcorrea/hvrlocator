@@ -263,7 +263,8 @@ def process_fasta(input_fasta, threshold, sample_id, include_header=True, primer
     for rec in seqs:
         s = str(rec.seq)
         start = next((i for i,c in enumerate(s) if c != '-'), None)
-        end = len(s) - next((i for i,c in enumerate(reversed(s)) if c != '-'), None) - 1
+        last = next((i for i,c in enumerate(reversed(s)) if c != '-'), None)
+        end = len(s) - last - 1 if last is not None else None
         if start is not None and end is not None:
             starts.append(start)
             ends.append(end)
@@ -509,6 +510,7 @@ def main():
         print(f"Output saved: {outf}")
 
     elif args.command == 'table':
+        os.makedirs(args.output_dir, exist_ok=True)
         try:
             inp = os.path.abspath(args.input_tsv)
             outp = os.path.join(args.output_dir, 'hvrlocator_recalculated_output.txt')
