@@ -5,6 +5,7 @@ import statistics
 import subprocess
 import os
 import sys
+import gzip
 from Bio import SeqIO
 import csv
 import time
@@ -27,6 +28,9 @@ FEATURE_COLUMNS = [
     '1_5_count','1_5_mean','1_5_median','1_5_std','1_5_min','1_5_max','1_5_25th','1_5_75th',
     '6_10_count','6_10_mean','6_10_median','6_10_std','6_10_min','6_10_max','6_10_25th','6_10_75th'
 ]
+
+# Minimum number of input reads required to process a sample
+MIN_READS = 500
 
 def get_stats(vals, prefix):
     if len(vals) == 0:
@@ -95,52 +99,80 @@ def run_command_with_retry(command, working_directory=None, max_retries=3):
 
     return False, stderr.decode('utf-8') if 'stderr' in locals() else str(e) if 'e' in locals() else "Unknown error"
 
-def process_sra(input_id, output_dir, ecoli_fa, threshold, model_path=None, include_header=True, report_dir=None, threads=16, max_reads=1000):
-    print(f"Processing SRA data for ID: {input_id}")
-    working_directory = os.path.join(output_dir, input_id)
+def count_fastq_reads(fastq_path):
+    opener = gzip.open if fastq_path.endswith('.gz') else open
+    with opener(fastq_path, 'rt') as fh:
+        return sum(1 for _ in fh) // 4
+
+
+def fastq_to_fasta(input_fastq, output_fasta):
+    with open(output_fasta, 'w') as out:
+        for rec in SeqIO.parse(input_fastq, 'fastq'):
+            out.write(f">{rec.id}\n{rec.seq}\n")
+
+
+def predict_primer_presence(fastq_path, model_path):
+    """Predict primer presence from the first bases of fastp-processed reads.
+
+    Returns a (primer_flag, primer_score) tuple; ('NA', 'NA') if unavailable.
+    """
+    try:
+        rf_model = joblib.load(model_path)
+        s1, s2 = [], []
+        with open(fastq_path, 'rt') as fh:
+            for rec in SeqIO.parse(fh, 'fastq'):
+                q = rec.letter_annotations['phred_quality']
+                if len(q) >= 10:
+                    s1.extend(q[:5])
+                    s2.extend(q[5:10])
+        a1, a2 = np.array(s1), np.array(s2)
+        m1 = get_stats(a1, prefix='1_5')
+        m2 = get_stats(a2, prefix='6_10')
+        feat = [m1[c] for c in FEATURE_COLUMNS[:8]] + [m2[c] for c in FEATURE_COLUMNS[8:]]
+        proba = rf_model.predict_proba([feat])[0][1]
+        return ('TRUE' if proba > 0.5 else 'FALSE'), f"{proba:.3f}"
+    except Exception as e:
+        print(f"Model error: {e}")
+        return 'NA', 'NA'
+
+
+def process_fastq(fastq1, fastq2, sample_id, output_dir, ecoli_fa, threshold, model_path=None, include_header=True, report_dir=None, threads=16, min_reads=MIN_READS):
+    """Process a single-end (fastq2=None) or paired-end FASTQ sample.
+
+    Reads are quality-filtered with fastp, merged (paired-end) or converted to
+    FASTA (single-end), aligned to the E. coli reference with MAFFT and finally
+    summarised by process_fasta. Intermediate files are kept in
+    <output_dir>/<sample_id>/. Returns (success, output_line_or_error).
+    """
+    print(f"Processing FASTQ data for sample: {sample_id}")
+    working_directory = os.path.join(output_dir, sample_id)
     os.makedirs(working_directory, exist_ok=True)
 
-    fastq1 = os.path.join(working_directory, f"{input_id}_1.fastq")
-    fastq2 = os.path.join(working_directory, f"{input_id}_2.fastq")
-    fastp1 = os.path.join(working_directory, f"{input_id}_fastp_1.fastq")
-    fastp2 = os.path.join(working_directory, f"{input_id}_fastp_2.fastq")
-    merged = os.path.join(working_directory, f"{input_id}_merged.fasta")
-    processed = os.path.join(working_directory, f"{input_id}_processed.fasta")
-    aligned = os.path.join(working_directory, f"{input_id}_aligned.fasta")
+    fastp1 = os.path.join(working_directory, f"{sample_id}_fastp_1.fastq")
+    fastp2 = os.path.join(working_directory, f"{sample_id}_fastp_2.fastq")
+    merged = os.path.join(working_directory, f"{sample_id}_merged.fasta")
+    processed = os.path.join(working_directory, f"{sample_id}_processed.fasta")
+    aligned = os.path.join(working_directory, f"{sample_id}_aligned.fasta")
 
     if report_dir:
         os.makedirs(report_dir, exist_ok=True)
-        fastp_html = os.path.join(report_dir, f"{input_id}_fastp.html")
-        fastp_json = os.path.join(report_dir, f"{input_id}_fastp.json")
+        fastp_html = os.path.join(report_dir, f"{sample_id}_fastp.html")
+        fastp_json = os.path.join(report_dir, f"{sample_id}_fastp.json")
     else:
-        fastp_html = os.path.join(working_directory, f"{input_id}_fastp.html")
-        fastp_json = os.path.join(working_directory, f"{input_id}_fastp.json")
+        fastp_html = os.path.join(working_directory, f"{sample_id}_fastp.html")
+        fastp_json = os.path.join(working_directory, f"{sample_id}_fastp.json")
 
-    cmd = f"fastq-dump --skip-technical --split-files -X {max_reads} {input_id}"
-    success, err = run_command_with_retry(cmd, working_directory)
-    if not success:
-        return False, f"Error in fastq-dump: {err}"
+    if not fastq1 or not os.path.exists(fastq1):
+        return False, f"FASTQ file not found: {fastq1}"
+    paired = bool(fastq2)
+    if paired and not os.path.exists(fastq2):
+        return False, f"FASTQ file not found: {fastq2}"
+    if not paired:
+        print(f"No reverse reads given, running {sample_id} in single-end mode.")
 
-    files = [f for f in os.listdir(working_directory) if f.endswith('.fastq')]
-    if not files:
-        return False, f"No FASTQ files found for {input_id}"
-
-    paired = os.path.exists(fastq1) and os.path.exists(fastq2)
-
-    if paired:
-        primary_fastq = fastq1
-    else:
-        if os.path.exists(fastq1):
-            primary_fastq = fastq1
-        elif os.path.exists(fastq2):
-            primary_fastq = fastq2
-        else:
-            return False, f"FASTQ files not found for {input_id}"
-
-    with open(primary_fastq) as fh:
-        read_count = sum(1 for _ in fh) // 4
-    if read_count < 500:
-        return False, f"Run {input_id} has less than 500 reads. Skipped."
+    read_count = count_fastq_reads(fastq1)
+    if read_count < min_reads:
+        return False, f"Sample {sample_id} has less than {min_reads} reads. Skipped."
 
     if paired:
         cmd = (
@@ -150,43 +182,27 @@ def process_sra(input_id, output_dir, ecoli_fa, threshold, model_path=None, incl
         )
     else:
         cmd = (
-            f"fastp --in1 {primary_fastq} --out1 {fastp1} "
+            f"fastp --in1 {fastq1} --out1 {fastp1} "
             f"--html {fastp_html} --json {fastp_json}"
         )
     if not run_command(cmd):
-        return False, f"Error in fastp for {input_id}"
+        return False, f"Error in fastp for {sample_id}"
 
     primer_flag = 'NA'
     primer_score = 'NA'
     if model_path and os.path.exists(model_path):
-        try:
-            rf_model = joblib.load(model_path)
-            s1, s2 = [], []
-            with open(fastp1, 'rt') as fh:
-                for rec in SeqIO.parse(fh, 'fastq'):
-                    q = rec.letter_annotations['phred_quality']
-                    if len(q) >= 10:
-                        s1.extend(q[:5])
-                        s2.extend(q[5:10])
-            a1, a2 = np.array(s1), np.array(s2)
-            m1 = get_stats(a1, prefix='1_5')
-            m2 = get_stats(a2, prefix='6_10')
-            feat = [m1[c] for c in FEATURE_COLUMNS[:8]] + [m2[c] for c in FEATURE_COLUMNS[8:]]
-            proba = rf_model.predict_proba([feat])[0][1]
-            primer_flag = 'TRUE' if proba > 0.5 else 'FALSE'
-            primer_score = f"{proba:.3f}"
-        except Exception as e:
-            print(f"Model error: {e}")
+        primer_flag, primer_score = predict_primer_presence(fastp1, model_path)
 
     if paired:
         cmd = f"vsearch --fastq_mergepairs {fastp1} --reverse {fastp2} --fastaout {merged}"
         if not run_command(cmd):
-            return False, f"Error in vsearch for {input_id}"
+            return False, f"Error in vsearch for {sample_id}"
         seq_input = merged
     else:
-        cmd = f"sed -n '1~4s/^@/>/p;2~4p' {fastp1} > {processed}"
-        if not run_command(cmd):
-            return False, f"Error in sed for {input_id}"
+        try:
+            fastq_to_fasta(fastp1, processed)
+        except Exception as e:
+            return False, f"Error converting FASTQ to FASTA for {sample_id}: {e}"
         seq_input = processed
 
     cmd = (
@@ -194,10 +210,43 @@ def process_sra(input_id, output_dir, ecoli_fa, threshold, model_path=None, incl
         f"--addfragments {seq_input} {ecoli_fa} > {aligned}"
     )
     if not run_command(cmd):
-        return False, f"Error in alignment for {input_id}"
+        return False, f"Error in alignment for {sample_id}"
 
-    output_line = process_fasta(aligned, threshold, input_id, include_header, primer_flag=primer_flag, primer_score=primer_score)
+    output_line = process_fasta(aligned, threshold, sample_id, include_header, primer_flag=primer_flag, primer_score=primer_score)
     return True, output_line
+
+
+def process_sra(input_id, output_dir, ecoli_fa, threshold, model_path=None, include_header=True, report_dir=None, threads=16, max_reads=1000, min_reads=MIN_READS):
+    """Download an SRA run and hand the FASTQ files to process_fastq."""
+    print(f"Processing SRA data for ID: {input_id}")
+    working_directory = os.path.join(output_dir, input_id)
+    os.makedirs(working_directory, exist_ok=True)
+
+    cmd = f"fastq-dump --skip-technical --split-files -X {max_reads} {input_id}"
+    success, err = run_command_with_retry(cmd, working_directory)
+    if not success:
+        return False, f"Error in fastq-dump: {err}"
+
+    fastq1 = os.path.join(working_directory, f"{input_id}_1.fastq")
+    fastq2 = os.path.join(working_directory, f"{input_id}_2.fastq")
+    single = os.path.join(working_directory, f"{input_id}.fastq")
+
+    if os.path.exists(fastq1) and os.path.exists(fastq2):
+        return process_fastq(fastq1, fastq2, input_id, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads)
+    if os.path.exists(fastq1):
+        return process_fastq(fastq1, None, input_id, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads)
+    if os.path.exists(fastq2):
+        return process_fastq(fastq2, None, input_id, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads)
+    if os.path.exists(single):
+        return process_fastq(single, None, input_id, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads)
+
+    files = sorted(f for f in os.listdir(working_directory) if f.endswith(('.fastq', '.fq', '.fastq.gz', '.fq.gz')))
+    if not files:
+        return False, f"No FASTQ files found for {input_id}"
+    paths = [os.path.join(working_directory, f) for f in files]
+    if len(paths) > 1:
+        print(f"Warning: no '{input_id}_1.fastq'/'{input_id}_2.fastq' pair found; pairing the first two FASTQ files: {files[0]}, {files[1]}")
+    return process_fastq(paths[0], paths[1] if len(paths) > 1 else None, input_id, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=include_header, report_dir=report_dir, threads=threads, min_reads=min_reads)
 
 def process_fasta(input_fasta, threshold, sample_id, include_header=True, primer_flag='NA', primer_score='NA', model_path=None):
     seqs = list(SeqIO.parse(input_fasta, 'fasta'))
@@ -299,7 +348,7 @@ def process_table(input_tsv, output_dir, threshold, combined_output_file):
 
     print(f"Recalculation complete. Saved: {combined_output_file}")
 
-def process_id_list(id_list_file, output_dir, ecoli_fa, threshold, model_path=None, report_dir=None, threads=16, max_reads=1000):
+def process_id_list(id_list_file, output_dir, ecoli_fa, threshold, model_path=None, report_dir=None, threads=16, max_reads=1000, min_reads=MIN_READS):
     if not os.path.exists(id_list_file):
         raise FileNotFoundError(f"ID list file not found: {id_list_file}")
 
@@ -326,14 +375,14 @@ def process_id_list(id_list_file, output_dir, ecoli_fa, threshold, model_path=No
     print(f"Processing {len(runs)} SRA IDs...")
     for i, rid in enumerate(runs, 1):
         print(f"[{i}/{len(runs)}] Processing {rid}")
-        ok, res = process_sra(rid, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=False, report_dir=report_dir, threads=threads, max_reads=max_reads)
+        ok, res = process_sra(rid, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=False, report_dir=report_dir, threads=threads, max_reads=max_reads, min_reads=min_reads)
         if ok:
             with open(combined, 'a') as co:
                 co.write(res)
         else:
             retries.append((rid, res))
     for rid, res in retries:
-        ok, res2 = process_sra(rid, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=False, report_dir=report_dir, threads=threads, max_reads=max_reads)
+        ok, res2 = process_sra(rid, output_dir, ecoli_fa, threshold, model_path=model_path, include_header=False, report_dir=report_dir, threads=threads, max_reads=max_reads, min_reads=min_reads)
         if ok:
             with open(combined, 'a') as co:
                 co.write(res2)
@@ -357,6 +406,19 @@ def main():
     sra_p.add_argument('--report-dir')
     sra_p.add_argument('--threads', type=int, default=16, help='Number of threads for MAFFT alignment (default: 16)')
     sra_p.add_argument('--max-reads', type=int, default=1000, help='Maximum number of reads to download from SRA (default: 1000)')
+    sra_p.add_argument('--min-reads', type=int, default=MIN_READS, help=f'Minimum number of reads required (default: {MIN_READS})')
+
+    fastq_p = sub.add_parser('fastq', help='Process single-end or paired-end FASTQ files')
+    fastq_p.add_argument('-1', '--fastq1', required=True, dest='fastq1', help='Forward (or single-end) FASTQ file (plain or gzipped)')
+    fastq_p.add_argument('-2', '--fastq2', dest='fastq2', default=None, help='Reverse FASTQ file (omit for single-end data)')
+    fastq_p.add_argument('-s', '--sample-id', dest='sample_id', default=None, help='Sample ID used for output naming (default: derived from --fastq1)')
+    fastq_p.add_argument('-e', '--ecoli', default=None)
+    fastq_p.add_argument('-o', '--output-dir', required=True)
+    fastq_p.add_argument('-t', '--threshold', type=float, default=0.6)
+    fastq_p.add_argument('-m', '--model', help='Path to trained RF model (.pkl)')
+    fastq_p.add_argument('--report-dir')
+    fastq_p.add_argument('--threads', type=int, default=16, help='Number of threads for MAFFT alignment (default: 16)')
+    fastq_p.add_argument('--min-reads', type=int, default=MIN_READS, help=f'Minimum number of reads required (default: {MIN_READS})')
 
     fasta_p = sub.add_parser('fasta')
     fasta_p.add_argument('-f', '--fasta-file', required=True)
@@ -386,10 +448,19 @@ def main():
     if hasattr(args, 'max_reads') and args.max_reads <= 0:
         parser.error(f"Max reads must be positive, got {args.max_reads}")
 
+    if hasattr(args, 'min_reads') and args.min_reads < 0:
+        parser.error(f"Min reads must not be negative, got {args.min_reads}")
+
+    if args.command == 'fastq':
+        if not os.path.exists(args.fastq1):
+            parser.error(f"FASTQ file not found: {args.fastq1}")
+        if args.fastq2 and not os.path.exists(args.fastq2):
+            parser.error(f"FASTQ file not found: {args.fastq2}")
+
     if hasattr(args, 'threads') and args.threads <= 0:
         parser.error(f"Number of threads must be positive, got {args.threads}")
 
-    if args.command in ['sra', 'fasta']:
+    if args.command in ['sra', 'fasta', 'fastq']:
         ecoli_fa = args.ecoli or os.path.join(os.path.dirname(__file__), 'ecoli.fa')
         if not os.path.exists(ecoli_fa):
             print(f"E. coli reference not found: {ecoli_fa}")
@@ -398,9 +469,9 @@ def main():
 
     if args.command == 'sra':
         if args.list_file:
-            process_id_list(args.list_file, args.output_dir, ecoli_fa, args.threshold, model_path=args.model, report_dir=args.report_dir, threads=args.threads, max_reads=args.max_reads)
+            process_id_list(args.list_file, args.output_dir, ecoli_fa, args.threshold, model_path=args.model, report_dir=args.report_dir, threads=args.threads, max_reads=args.max_reads, min_reads=args.min_reads)
         elif args.run_id:
-            ok, res = process_sra(args.run_id, args.output_dir, ecoli_fa, args.threshold, model_path=args.model, include_header=True, report_dir=args.report_dir, threads=args.threads, max_reads=args.max_reads)
+            ok, res = process_sra(args.run_id, args.output_dir, ecoli_fa, args.threshold, model_path=args.model, include_header=True, report_dir=args.report_dir, threads=args.threads, max_reads=args.max_reads, min_reads=args.min_reads)
             if ok:
                 outf = os.path.join(args.output_dir, f"{args.run_id}_hvrlocator_output.txt")
                 with open(outf, 'w') as f:
@@ -410,6 +481,24 @@ def main():
                 print(res)
         else:
             parser.error('sra requires --run-id or --list-file')
+
+    elif args.command == 'fastq':
+        if args.sample_id:
+            sid = args.sample_id
+        else:
+            sid = os.path.basename(args.fastq1)
+            for suffix in ('.gz', '.fastq', '.fq'):
+                if sid.endswith(suffix):
+                    sid = sid[:-len(suffix)]
+        ok, res = process_fastq(args.fastq1, args.fastq2, sid, args.output_dir, ecoli_fa, args.threshold, model_path=args.model, include_header=True, report_dir=args.report_dir, threads=args.threads, min_reads=args.min_reads)
+        if ok:
+            outf = os.path.join(args.output_dir, f"{sid}_hvrlocator_output.txt")
+            with open(outf, 'w') as f:
+                f.write(res)
+            print(f"Output saved: {outf}")
+        else:
+            print(res)
+            sys.exit(1)
 
     elif args.command == 'fasta':
         sid = os.path.splitext(os.path.basename(args.fasta_file))[0]

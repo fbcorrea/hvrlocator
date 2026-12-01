@@ -18,10 +18,11 @@ singularity pull --arch amd64 library://jsaraiva/repo/hvrlocator:hvr
 
 ## Usage
 
-HVRLocator can process both SRA accession numbers and FASTA files containing ASV sequences. For specific help on each function type one of the following:
+HVRLocator can process SRA accession numbers, single-end or paired-end FASTQ files and FASTA files containing ASV sequences. For specific help on each function type one of the following:
 
 singularity exec hvrlocator.sif hvrlocator sra --help
-singularity exec hvrlocator.sif hvrlocator align --help
+singularity exec hvrlocator.sif hvrlocator fastq --help
+singularity exec hvrlocator.sif hvrlocator fasta --help
 
 ### Processing SRA Accession Numbers
 
@@ -55,6 +56,34 @@ singularity exec hvrlocator.sif hvrlocator sra -l /path/to/list.txt --ecoli /pat
 ```
 
 **Note**: The list of SRA runs should be 1 per line.
+
+
+### Processing FASTQ Files
+
+HVRLocator also accepts local FASTQ files (plain or gzipped), either as a single
+file (single-end) or as a pair of files (paired-end):
+
+```bash
+# single-end
+singularity exec hvrlocator.sif hvrlocator fastq -1 /path/to/reads.fastq.gz -o /path/to/output/folder
+
+# paired-end
+singularity exec hvrlocator.sif hvrlocator fastq -1 /path/to/reads_1.fastq.gz -2 /path/to/reads_2.fastq.gz -o /path/to/output/folder
+```
+
+To also predict primer presence, add the model:
+
+```bash
+singularity exec hvrlocator.sif hvrlocator fastq -1 reads_1.fastq -2 reads_2.fastq -o /path/to/output/folder -m /path/to/rf_model.pkl
+```
+
+The sample ID used in the output table is derived from the name of the first FASTQ
+file; use `-s/--sample-id` to set it explicitly. Samples with fewer than 500 reads
+are skipped by default; change that with `--min-reads`.
+
+The FASTQ mode performs exactly the same steps as the SRA mode once the reads are
+downloaded: fastp quality filtering, merging of paired reads (vsearch), MAFFT
+alignment against the E. coli reference and HV-region assignment.
 
 
 ### Processing ASV FASTA Files
@@ -92,7 +121,7 @@ mamba install -c bioconda -c conda-forge mafft scikit-learn==1.1.3 joblib
 
 ## Usage
 
-HVRLocator can process both SRA accession numbers and FASTA files containing ASV sequences.
+HVRLocator can process SRA accession numbers, single-end or paired-end FASTQ files and FASTA files containing ASV sequences.
 
 ### Processing SRA Accession Numbers
 
@@ -118,6 +147,20 @@ To process a list of SRA runs (don't forget to add the **-m /path/to/rf_model.pk
 
 ```bash
 hvrlocator sra -l /path/to/SRA_list.txt -o /path/to/output_folder
+```
+
+### Processing FASTQ Files
+
+To process a single FASTQ file (single-end):
+
+```bash
+hvrlocator fastq -1 /path/to/reads.fastq.gz -o /path/to/output_folder
+```
+
+To process a pair of FASTQ files (paired-end):
+
+```bash
+hvrlocator fastq -1 /path/to/reads_1.fastq.gz -2 /path/to/reads_2.fastq.gz -o /path/to/output_folder
 ```
 
 ### Processing ASV FASTA Files
@@ -147,7 +190,9 @@ A detailed description of the Random Forest model generation is available [here]
 
 ## Project Structure
 
-- `hvrlocator.py`: The main script that handles both SRA and FASTA processing.
+- `hvrlocator.py`: The main script that handles SRA, FASTQ and FASTA processing.
+  - `process_fastq()`: shared FASTQ pipeline (fastp → merge/convert → MAFFT → `process_fasta()`), used by the `fastq` mode and by `process_sra()`.
+  - `process_sra()`: downloads an SRA run with fastq-dump and delegates to `process_fastq()`.
 - `setup.py`: Used for installing the package.
 
 ## Possible Errors and Troubleshooting
@@ -156,7 +201,7 @@ A detailed description of the Random Forest model generation is available [here]
 &nbsp;&nbsp;&nbsp;&nbsp;•	Ensure that the SRA Run ID is valid.<br/>
 &nbsp;&nbsp;&nbsp;&nbsp;•	Check your internet connection for downloading SRA data.<br/>
 **2. Low Read Count**<br/>
-***Error Message:** Error: Run ID has less than 500 reads and the current sample was skipped*<br/>
+***Error Message:** Sample ``<ID>`` has less than 500 reads. Skipped.*<br/>
 &nbsp;&nbsp;&nbsp;&nbsp;•	Some SRA runs may have low-quality reads or failed sequencing runs.<br/>
 &nbsp;&nbsp;&nbsp;&nbsp;•	Consider increasing the read limit in fastq-dump.<br/>
 **3. Alignment Issues**<br/>
