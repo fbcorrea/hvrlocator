@@ -5,8 +5,9 @@ import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import classification_report, confusion_matrix, accuracy_score
 from sklearn.model_selection import StratifiedShuffleSplit
-import joblib
 from datetime import datetime
+
+from tools.export_model import export_arrays
 
 """
 Train + evaluate a Random Forest to detect primer presence.
@@ -19,7 +20,8 @@ Outputs (under --outdir, default: eval/):
   - metrics/classification_report.csv|json   <-- contains accuracy & recall
   - metrics/confusion_matrix.csv
   - predictions/test_predictions.csv
-  - model/rf_model.pkl  (trained on full data or just train split if --no-refit)
+  - model/rf_model.npz  (trained on full data or just train split if --no-refit;
+                         the npz format HVRLocator reads, see tools/export_model.py)
   - model/feature_cols.json
 """
 
@@ -106,13 +108,13 @@ def main():
     cm_df.to_csv(os.path.join(metrics_dir, "confusion_matrix.csv"))
 
     # Optionally refit on full data for final model
-    model_path = args.model_out or os.path.join(model_dir, "rf_model.pkl")
+    model_path = args.model_out or os.path.join(model_dir, "rf_model.npz")
     if args.no_refit:
-        joblib.dump({"model": rf, "feature_cols": feature_cols, "seed": args.seed}, model_path)
+        final_rf = rf
     else:
-        rf_full = RandomForestClassifier(n_estimators=args.n_estimators, random_state=args.seed, n_jobs=-1)
-        rf_full.fit(X, y)
-        joblib.dump({"model": rf_full, "feature_cols": feature_cols, "seed": args.seed}, model_path)
+        final_rf = RandomForestClassifier(n_estimators=args.n_estimators, random_state=args.seed, n_jobs=-1)
+        final_rf.fit(X, y)
+    np.savez_compressed(model_path, **export_arrays(final_rf, feature_cols))
 
     # Save feature columns
     with open(os.path.join(model_dir, "feature_cols.json"), "w") as f:

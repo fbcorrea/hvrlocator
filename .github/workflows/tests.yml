@@ -33,10 +33,9 @@ jobs:
             vsearch
             mafft
             biopython
-            joblib
             numpy
             scipy
-            scikit-learn=1.1.3
+            scikit-learn
             pytest
             pip
             setuptools

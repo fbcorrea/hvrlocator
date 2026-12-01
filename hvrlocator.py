@@ -1,10 +1,10 @@
-import joblib
 import numpy as np
 import argparse
 import statistics
 import subprocess
 import os
 import sys
+import functools
 import gzip
 from Bio import SeqIO
 import csv
@@ -15,8 +15,15 @@ import time
 # region table needs
 REGION_TABLE = 'ecoli.tsv'
 REFERENCE_FILE = 'ecoli.fa'
-MODEL_FILE = 'ecoli_rf_model.pkl'
+MODEL_FILE = 'ecoli_rf_model.npz'
 REGION_COLUMNS = ('region', 'start', 'end')
+
+# Version of the npz model format; see tools/export_model.py for the layout
+MODEL_FORMAT_VERSION = 1
+MODEL_KEYS = (
+    'format_version', 'n_features', 'feature_columns', 'classes', 'tree_offsets',
+    'left', 'right', 'feature', 'threshold', 'proba',
+)
 
 
 def data_file_path(name):
@@ -90,19 +97,77 @@ def load_regions(path):
 DEFAULT_MODEL_PATH = data_file_path(MODEL_FILE)
 
 
+@functools.lru_cache(maxsize=8)
+def load_rf_model(path):
+    """Load a Random Forest model for primer prediction.
+
+    `ecoli_rf_model.npz` holds the trees as plain numpy arrays, so reading it needs
+    nothing but numpy and the file cannot depend on (or break with) scikit-learn.
+    `tools/export_model.py` describes the format.
+
+    Raises ValueError if the file is not a model this version can read.
+    """
+    if os.path.splitext(path)[1].lower() != '.npz':
+        raise ValueError(
+            f"{os.path.basename(path)} is not a model: expected the .npz format HVRLocator ships"
+        )
+
+    with np.load(path, allow_pickle=False) as data:
+        model = {key: data[key] for key in data.files}
+    missing = [key for key in MODEL_KEYS if key not in model]
+    if missing:
+        raise ValueError(f"{os.path.basename(path)} is not an HVRLocator model, it lacks {', '.join(missing)}")
+    version = int(model['format_version'])
+    if version != MODEL_FORMAT_VERSION:
+        raise ValueError(
+            f"{os.path.basename(path)} uses model format version {version}, "
+            f"this HVRLocator reads version {MODEL_FORMAT_VERSION}"
+        )
+    columns = [str(c) for c in model['feature_columns']]
+    if columns != list(FEATURE_COLUMNS):
+        raise ValueError(f"{os.path.basename(path)} was trained on other features: {', '.join(columns)}")
+    return model
+
+
+def predict_rf_proba(model, features):
+    """Return the predicted probability of the positive class for one sample.
+
+    The forest is evaluated by walking the flat node arrays: plain indexing, no
+    scikit-learn, and no way for a malformed file to do more than raise.
+    """
+    x = np.asarray(features, dtype=np.float64)
+    if x.size != int(model['n_features']):
+        raise ValueError(f"expected {int(model['n_features'])} features, got {x.size}")
+    left, right = model['left'], model['right']
+    feature, threshold, proba = model['feature'], model['threshold'], model['proba']
+    total = 0.0
+    offsets = model['tree_offsets']
+    for base in offsets[:-1]:
+        node = int(base)
+        while left[node] != -1:
+            node = int(left[node]) if x[feature[node]] <= threshold[node] else int(right[node])
+        total += proba[node]
+    return total / (len(offsets) - 1)
+
+
 def resolve_model_path(model=None, no_model=False, use_default=True):
     """Decide which Random Forest model to use for primer prediction.
 
     Returns the path of the model to use, or None when primer presence should
     not be predicted: --no-model was given, no model was given and the mode
-    cannot use one (`use_default=False`, i.e. fasta input), or the shipped model
-    cannot be loaded. The shipped model is tested once here so that a missing or
-    incompatible scikit-learn is reported once instead of hidden per sample.
+    cannot use one (`use_default=False`, i.e. fasta input), or the model cannot
+    be loaded. Whichever model is chosen is loaded once here, so that a broken
+    file is reported once instead of once per sample.
     """
     if no_model:
         print("Primer prediction disabled (--no-model).")
         return None
     if model:
+        try:
+            load_rf_model(model)
+        except Exception as e:
+            print(f"Warning: primer prediction disabled, {os.path.basename(model)} cannot be loaded: {e}")
+            return None
         return model
     if not use_default:
         return None
@@ -110,10 +175,10 @@ def resolve_model_path(model=None, no_model=False, use_default=True):
         print(f"Warning: primer prediction disabled, the model shipped with HVRLocator ({MODEL_FILE}) was not found.")
         return None
     try:
-        joblib.load(DEFAULT_MODEL_PATH)
+        load_rf_model(DEFAULT_MODEL_PATH)
     except Exception as e:
         print(f"Warning: primer prediction disabled, {MODEL_FILE} cannot be loaded: {e}")
-        print('         Install a compatible scikit-learn (pip install "hvrlocator[model]") or pass --no-model to silence this warning.')
+        print('         Pass --no-model to silence this warning, or reinstall HVRLocator.')
         return None
     return DEFAULT_MODEL_PATH
 
@@ -219,7 +284,7 @@ def predict_primer_presence(fastq_path, model_path):
     Returns a (primer_flag, primer_score) tuple; ('NA', 'NA') if unavailable.
     """
     try:
-        rf_model = joblib.load(model_path)
+        rf_model = load_rf_model(model_path)
         s1, s2 = [], []
         with open(fastq_path, 'rt') as fh:
             for rec in SeqIO.parse(fh, 'fastq'):
@@ -231,7 +296,7 @@ def predict_primer_presence(fastq_path, model_path):
         m1 = get_stats(a1, prefix='1_5')
         m2 = get_stats(a2, prefix='6_10')
         feat = [m1[c] for c in FEATURE_COLUMNS[:8]] + [m2[c] for c in FEATURE_COLUMNS[8:]]
-        proba = rf_model.predict_proba([feat])[0][1]
+        proba = predict_rf_proba(rf_model, feat)
         return ('TRUE' if proba > 0.5 else 'FALSE'), f"{proba:.3f}"
     except Exception as e:
         print(f"Model error: {e}")
@@ -517,8 +582,8 @@ def add_reference_options(p):
     )
     model = p.add_mutually_exclusive_group()
     model.add_argument(
-        '-m', '--model', metavar='PKL',
-        help=f'Random Forest model for primer prediction (default: the {MODEL_FILE} shipped with HVRLocator)',
+        '-m', '--model', metavar='NPZ',
+        help=f'Random Forest model (npz) for primer prediction (default: the {MODEL_FILE} shipped with HVRLocator)',
     )
     model.add_argument('--no-model', action='store_true', help='Do not predict primer presence (Primer_Presence is set to NA)')
     return model
@@ -570,8 +635,8 @@ def main():
     if getattr(args, 'model', None) and not os.path.exists(args.model):
         parser.error(f"Model file not found: {args.model}")
 
-    if getattr(args, 'model', None) and not args.model.endswith('.pkl'):
-        print(f"Warning: Model file should be a .pkl file, got: {args.model}")
+    if getattr(args, 'model', None) and not args.model.endswith('.npz'):
+        print(f"Warning: Model file should be a .npz file, got: {args.model}")
 
     model_path = None
     if args.command in ['sra', 'fastq', 'fasta']:

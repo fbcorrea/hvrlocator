@@ -71,8 +71,12 @@ conda install -y -c conda-forge -c bioconda hvrlocator
 
 ```bash
 conda create -n hvrlocator-dev -y -c conda-forge -c bioconda \
-    python=3.9 sra-tools fastp vsearch mafft scikit-learn=1.1.3 joblib
+    python=3.9 sra-tools fastp vsearch mafft scikit-learn
 ```
+
+`scikit-learn` is not needed to run HVRLocator: it only trains the model (see
+`rf_model_hvrlocator.py`) and lets the test suite check that the npz HVRLocator ships
+reproduces the forest scikit-learn builds and the pickle it replaced.
 
 2. Activate the environment, clone the repository and install the package in editable
 mode:
@@ -82,7 +86,7 @@ conda activate hvrlocator-dev
 cd <PATH to FOLDER WHERE YOU WANT THE GITHUB REPO TO BE LOCATED>
 git clone https://github.com/fbcorrea/hvrlocator
 cd hvrlocator
-pip install -e ".[test,model]"
+pip install -e ".[test]"
 ```
 
 Run the test suite with `pytest` (see [Testing](#testing)).
@@ -207,23 +211,28 @@ Note that in the shipped table V9 ends at 1600, i.e. beyond the last position of
 1541 bp reference, so the coverage of V9 cannot exceed 0.74; shorten the interval in
 `ecoli.tsv` (or in your own table) if the denominator should match the real span.
 
-Primer presence is predicted with the Random Forest model `ecoli_rf_model.pkl` shipped
+Primer presence is predicted with the Random Forest model `ecoli_rf_model.npz` shipped
 with HVRLocator, which is used by default in the `sra` and `fastq` modes. `-m/--model`
 selects a different model, and `--no-model` switches primer prediction off, in which
 case `Primer_Presence` is reported as `NA`:
 
 ```bash
-hvrlocator sra -r SRR1585194 -o /path/to/output/folder                  # shipped model
-hvrlocator sra -r SRR1585194 -o /path/to/output/folder --no-model       # no prediction
-hvrlocator sra -r SRR1585194 -o /path/to/output/folder -m my_model.pkl  # custom model
+hvrlocator sra -r SRR1585194 -o /path/to/output/folder                    # shipped model
+hvrlocator sra -r SRR1585194 -o /path/to/output/folder --no-model         # no prediction
+hvrlocator sra -r SRR1585194 -o /path/to/output/folder -m my_model.npz    # custom model
 ```
 
-The shipped model was pickled with scikit-learn 1.1.3, which the conda package
-installs; a source installation needs it as well, e.g. `pip install "hvrlocator[model]"`
-(already included below). If scikit-learn is missing or incompatible, HVRLocator prints
-a single warning, carries on and reports `Primer_Presence` as `NA` instead of failing.
-The `fasta` mode cannot predict primer presence (ASV sequences have no quality scores)
-and only uses a model that is passed explicitly.
+The model is a numpy archive holding the trees of the forest as plain arrays
+(`tree_offsets`, `left`, `right`, `feature`, `threshold` and the class probability of
+every node), so it is read with numpy alone — no scikit-learn, no joblib, and nothing to
+break when scikit-learn changes its internal node layout. The format is described in
+`tools/export_model.py`, whose `export_arrays()` is what `rf_model_hvrlocator.py` uses to
+write it.
+
+`-m/--model` takes an npz model in the same format. If a model cannot be loaded,
+HVRLocator prints a single warning, carries on and reports `Primer_Presence` as `NA`
+instead of failing. The `fasta` mode cannot predict primer presence (ASV sequences have
+no quality scores) and only uses a model that is passed explicitly.
 
 ### Adjusting the coverage threshold
 
@@ -257,11 +266,16 @@ A detailed description of the Random Forest model generation is available [here]
   - `process_fastq()`: shared FASTQ pipeline (fastp → merge/convert → MAFFT → `process_fasta()`), used by the `fastq` mode and by `process_sra()`.
   - `process_sra()`: downloads an SRA run with fastq-dump and delegates to `process_fastq()`.
   - `load_regions()`: reads the region table (`ecoli.tsv`) that names the HV regions and gives their boundaries.
+  - `load_rf_model()` / `predict_rf_proba()`: read the npz model and walk its trees (numpy only).
 - `ecoli.tsv`: The region table defining the names and positions of the HV regions (default for `--regions`).
-- `ecoli.fa`, `ecoli_rf_model.pkl`: The default reference sequence and the Random Forest model.
+- `ecoli.fa`, `ecoli_rf_model.npz`: The default reference sequence and the Random Forest model (trees as numpy arrays).
+- `tools/export_model.py`: describes the npz layout and turns the trees of a scikit-learn forest into those arrays.
 - `tests/`: pytest suite for the `fastq`, `fasta` and `table` modes.
+  - `tests/data/ecoli_rf_model_sklearn_1.1.3.pkl`: the pickle `ecoli_rf_model.npz` was
+    exported from, kept as the reference the model format is checked against (readable
+    only with the scikit-learn that wrote it).
 - `.github/workflows/tests.yml`: CI that installs the tools with conda and runs the suite.
-- `setup.py`: used for installing the package; it installs `ecoli.fa`, `ecoli.tsv` and `ecoli_rf_model.pkl` next to the module and into `share/hvrlocator`.
+- `setup.py`: used for installing the package; it installs `ecoli.fa`, `ecoli.tsv` and `ecoli_rf_model.npz` next to the module and into `share/hvrlocator`.
 
 ## Testing
 
@@ -270,9 +284,13 @@ tested because it downloads data from NCBI. Test data is generated from the bund
 `ecoli.fa`, so no network access and no extra fixtures are needed:
 
 ```bash
-pip install -e ".[test,model]"
+pip install -e ".[test]"
 pytest
 ```
+
+`tests/data/ecoli_rf_model_sklearn_1.1.3.pkl` is the pickle the shipped npz replaced;
+`test_model_format.py` compares the two, and skips that comparison unless scikit-learn
+1.1.3 (the version that wrote the pickle) is available.
 
 Tests that need `fastp`, `vsearch` and `mafft` are skipped automatically when those
 tools are not on `PATH`, so the unit tests still run on a bare environment. CI runs
@@ -300,9 +318,9 @@ the full suite on Python 3.9 and 3.10 with the tools installed from bioconda.
 &nbsp;&nbsp;&nbsp;&nbsp;•	Ensure the input TSV file matches the expected column structure.<br/>
 &nbsp;&nbsp;&nbsp;&nbsp;•	Check if the file was manually edited and lost required fields.<br/>
 **6. Model Prediction Issues**<br/>
-***Error Message:** Model error: No module named ``'sklearn'``*<br/>
-&nbsp;&nbsp;&nbsp;&nbsp;•	Ensure your container or environment includes scikit-learn.<br/>
-&nbsp;&nbsp;&nbsp;&nbsp;•	Verify the Random Forest model path with --model is correct and readable. <br/>
+***Error Message:** Warning: primer prediction disabled, ecoli_rf_model.npz cannot be loaded: ...*<br/>
+&nbsp;&nbsp;&nbsp;&nbsp;•	Reinstall HVRLocator, or pass `--no-model` if primer prediction is not needed.<br/>
+&nbsp;&nbsp;&nbsp;&nbsp;•	Verify that the model given with `-m/--model` is an npz file written by `tools/export_model.py`. <br/>
 
 
 
@@ -313,4 +331,4 @@ Contributions to HVRLocator are welcome. Please feel free to submit a Pull Reque
 ## License
 
 This repository is licensed under the terms of the MIT License. 
-The files "ecoli_rf_model.pkl", "ecoli.fa", "ecoli.tsv", "mafft.fa" and "query.fa" are released under the Creative Commons CC0 1.0 Universal Public Domain Dedication (CC0 1.0 Universal).
+The files "ecoli_rf_model.npz", "tests/data/ecoli_rf_model_sklearn_1.1.3.pkl", "ecoli.fa", "ecoli.tsv", "mafft.fa" and "query.fa" are released under the Creative Commons CC0 1.0 Universal Public Domain Dedication (CC0 1.0 Universal).

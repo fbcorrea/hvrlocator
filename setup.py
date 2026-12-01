@@ -4,7 +4,8 @@ from setuptools import setup
 # table defining the HV regions and the random forest model for primer
 # detection. They are installed next to the module (found by data_file_path)
 # and into share/hvrlocator, where conda packages are expected to put them.
-DATA_FILES = ["ecoli.fa", "ecoli.tsv", "ecoli_rf_model.pkl"]
+# The model is a plain numpy archive: reading it needs no scikit-learn.
+DATA_FILES = ["ecoli.fa", "ecoli.tsv", "ecoli_rf_model.npz"]
 
 setup(
     name="hvrlocator",
@@ -22,16 +23,17 @@ setup(
     },
     install_requires=[
         "biopython",
-        "joblib",
         "numpy",
         "scipy",
         "matplotlib"
     ],
     python_requires=">=3.7",
     extras_require={
-        "test": ["pytest"],
-        # The shipped ecoli_rf_model.pkl was pickled with scikit-learn 1.1.3;
-        # without it primer presence is reported as NA.
-        "model": ["scikit-learn==1.1.3"],
+        # scikit-learn and joblib are not needed to run HVRLocator (the shipped
+        # model is an npz read with numpy): the test suite reads the pickle the
+        # npz replaced with them to check that the two agree and that the arrays
+        # written by tools/export_model.py reproduce the forest scikit-learn
+        # builds, and rf_model_hvrlocator.py needs scikit-learn to train one.
+        "test": ["joblib", "pytest", "scikit-learn"],
     },
 )

@@ -13,7 +13,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import joblib
 import pytest
 from Bio import SeqIO
 from Bio.Seq import Seq
@@ -27,8 +26,13 @@ import hvrlocator  # noqa: E402
 
 REFERENCE_FA = REPO_ROOT / "ecoli.fa"
 REGIONS_TSV = REPO_ROOT / "ecoli.tsv"
-RF_MODEL = REPO_ROOT / "ecoli_rf_model.pkl"
+RF_MODEL = REPO_ROOT / "ecoli_rf_model.npz"
 QUERY_FA = REPO_ROOT / "query.fa"
+
+#: The pickle ecoli_rf_model.npz was exported from. It is kept as the reference
+#: the format is checked against, not installed and never read at runtime.
+LEGACY_MODEL = REPO_ROOT / "tests" / "data" / "ecoli_rf_model_sklearn_1.1.3.pkl"
+PICKLE_SKLEARN_VERSION = "1.1.3"
 
 REQUIRED_TOOLS = ("fastp", "vsearch", "mafft")
 
@@ -143,15 +147,47 @@ def aligned_fasta(tmp_path_factory, ecoli_seq):
 
 @pytest.fixture(scope="session")
 def model_loadable():
-    """Skip model-dependent tests when the pickled model is unreadable.
+    """Skip model-dependent tests when the shipped npz model is unreadable.
 
-    ``ecoli_rf_model.pkl`` was pickled with scikit-learn 1.1.3; newer releases may
-    refuse to unpickle it, in which case hvrlocator falls back to ``NA``.
+    The npz model only needs numpy, so this fixture passes everywhere; it is
+    kept so that a broken or missing data file skips the model tests instead of
+    failing them with a confusing error.
     """
     try:
-        joblib.load(str(RF_MODEL))
-    except Exception as exc:  # pragma: no cover - depends on installed sklearn
-        pytest.skip(f"ecoli_rf_model.pkl cannot be loaded by this scikit-learn: {exc}")
+        hvrlocator.load_rf_model(str(RF_MODEL))
+    except Exception as exc:  # pragma: no cover - only on a broken install
+        pytest.skip(f"ecoli_rf_model.npz cannot be loaded: {exc}")
+
+
+@pytest.fixture(scope="session")
+def sklearn_available():
+    """Skip the exporter tests when scikit-learn is not installed.
+
+    scikit-learn is not needed to run HVRLocator; only the tests that check the
+    exporter against the library that produced the model need it.
+    """
+    pytest.importorskip("sklearn")
+
+
+@pytest.fixture(scope="module")
+def legacy_estimator():
+    """The scikit-learn forest ``ecoli_rf_model.npz`` was exported from.
+
+    The pickle in tests/data is kept so the npz can be checked against the model
+    it replaced, but reading it needs joblib and the scikit-learn that wrote it:
+    1.4 changed the dtype of the tree nodes, so any other version refuses the
+    file. Skip instead of failing there, since the shipped npz needs neither.
+    """
+    if not LEGACY_MODEL.exists():
+        pytest.skip(f"{LEGACY_MODEL} is missing")
+    sklearn = pytest.importorskip("sklearn")
+    if sklearn.__version__ != PICKLE_SKLEARN_VERSION:
+        pytest.skip(f"the pickle was written by scikit-learn {PICKLE_SKLEARN_VERSION}")
+    joblib = pytest.importorskip("joblib")
+    try:
+        return joblib.load(str(LEGACY_MODEL))
+    except Exception as exc:  # pragma: no cover - depends on the environment
+        pytest.skip(f"cannot unpickle {LEGACY_MODEL.name}: {exc}")
 
 
 @pytest.fixture(scope="session")
