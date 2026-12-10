@@ -2,4 +2,6 @@ bkp_scripts/
 build/
 __pycache__/
 hvreglocator.egg-info/
+*.egg-info/
+.pytest_cache/
 TablaSteph_Run.txt

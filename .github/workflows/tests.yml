@@ -1,0 +1,75 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  pytest:
+    name: pytest (python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.10"]
+    defaults:
+      run:
+        shell: bash -euo pipefail {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install conda environment
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: hvrlocator
+          cache-environment: true
+          create-args: >-
+            -c conda-forge
+            -c bioconda
+            python=${{ matrix.python }}
+            fastp
+            vsearch
+            mafft
+            biopython
+            numpy
+            scipy
+            scikit-learn
+            pytest
+            pip
+            setuptools
+
+      - name: Install hvrlocator
+        run: micromamba run -n hvrlocator python -m pip install --no-deps --no-build-isolation -e .
+
+      - name: Report tool versions
+        run: |
+          micromamba run -n hvrlocator python --version
+          micromamba run -n hvrlocator fastp --version
+          micromamba run -n hvrlocator vsearch --version | head -1
+          micromamba run -n hvrlocator mafft --version
+
+      - name: Run test suite
+        run: micromamba run -n hvrlocator pytest -v
+
+  ruff:
+    name: ruff (formatting and linting)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # Pinned: a new ruff release could otherwise turn the check red without
+      # anyone touching this repository.
+      - name: Install ruff
+        run: pip install "ruff==0.17.6"
+
+      - name: Check formatting
+        run: ruff format --check --diff .
+
+      - name: Lint (import order included)
+        run: ruff check --output-format=concise .
